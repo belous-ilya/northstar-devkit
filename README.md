@@ -1,6 +1,6 @@
 # Northstar DevKit
 
-A Windows desktop app — an always-on widget plus a searchable Control Center — that runs 69
+A Windows desktop app — an always-on widget plus a searchable Control Center — that runs 34
 PowerShell tools with their output streaming live, so you never go hunting for a terminal.
 Ships with `devkit`, a terminal CLI over the same tool catalog.
 
