@@ -338,7 +338,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: TypeScript typecheck
-        run: npx tsc --noEmit
+        run: pnpm exec tsc --noEmit
 
       # Invoked directly: package.json has no "test" script, so `pnpm test`
       # would silently do nothing. These are the only tests the frontend has
@@ -347,7 +347,7 @@ jobs:
       # prLanes.ts would have reached a release with tsc and the build both
       # green, because neither one runs a single assertion.
       - name: Vitest
-        run: npx vitest run
+        run: pnpm exec vitest run
 
       - name: Vite production build
-        run: npx vite build
+        run: pnpm exec vite build
