@@ -35,7 +35,10 @@ BeforeAll {
             [string]$LogName = 'System',
             $Message = 'Something went wrong',
             [int64]$RecordId = 42,
-            $TimeCreated = ([datetime]::new(2026, 8, 26, 1, 2, 3, [DateTimeKind]::Utc))
+            $TimeCreated = ([datetime]::new(2026, 8, 26, 1, 2, 3, [DateTimeKind]::Utc)),
+            # Insertion strings, in order; each becomes an EventProperty-like
+            # object with a Value, as Get-WinEvent's Properties list has.
+            [string[]]$Properties = @()
         )
         return [PSCustomObject]@{
             Level            = $Level
@@ -46,6 +49,7 @@ BeforeAll {
             Message          = $Message
             RecordId         = $RecordId
             TimeCreated      = $TimeCreated
+            Properties       = @($Properties | ForEach-Object { [PSCustomObject]@{ Value = $_ } })
         }
     }
 
@@ -445,6 +449,7 @@ Describe "Get-DevKitKnownTransientEventNote" {
         Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-HAL' -EventId 21 | Should -Match 'BIOS/UEFI'
         Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-BitLocker-Driver' -EventId 24641 | Should -Match 'Get-BitLockerVolume'
         Get-DevKitKnownTransientEventNote -Provider 'Application Hang' -EventId 1002 | Should -Match 'self-resolved'
+        Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -EventId 2042 -Subject '18' | Should -Match 'Get-NetFirewallProfile'
     }
 
     It "matches the short source name too (the Microsoft-Windows- prefix is normalized away)" {
@@ -457,6 +462,27 @@ Describe "Get-DevKitKnownTransientEventNote" {
         Get-DevKitKnownTransientEventNote -Provider 'Perflib-ish' -EventId 1023 | Should -BeNullOrEmpty
         Get-DevKitKnownTransientEventNote -Provider '' -EventId 1023 | Should -BeNullOrEmpty
         Get-DevKitKnownTransientEventNote -Provider 'Perflib' -EventId $null | Should -BeNullOrEmpty
+        Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -EventId 2043 | Should -BeNullOrEmpty
+    }
+
+    It "matches a three-part entry only with that exact subject" {
+        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 -Subject 'OpenSSH SSH Server' | Should -Match 'Win32-OpenSSH#2171'
+        # Hashtable keys compare case-insensitively, like the two-part keys.
+        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 -Subject 'openssh ssh server' | Should -Not -BeNullOrEmpty
+    }
+
+    It "does not let a three-part entry match without its subject, or with another one" {
+        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 | Should -BeNullOrEmpty
+        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 -Subject 'Print Spooler' | Should -BeNullOrEmpty
+        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 -Subject 'OpenSSH SSH Server (test)' | Should -BeNullOrEmpty
+        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7000 -Subject 'OpenSSH SSH Server' | Should -BeNullOrEmpty
+        # The firewall's 2042 is known noise only for setting 18.
+        Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -EventId 2042 | Should -BeNullOrEmpty
+        Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -EventId 2042 -Subject '7' | Should -BeNullOrEmpty
+    }
+
+    It "still matches a two-part entry when a subject is passed" {
+        Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Perflib' -EventId 1023 -Subject 'sysmain' | Should -Match 'lodctr /R'
     }
 }
 
@@ -509,6 +535,37 @@ Describe "ConvertTo-DevKitSystemErrorEntry known-transient classification" {
         $e.detail | Should -Match 'lodctr /R'
         # The original message survives the annotation.
         $e.detail | Should -Match 'sysmain\.dll'
+    }
+
+    It "demotes the boot-time firewall Config Read Failed event, as Get-WinEvent reports it" {
+        # Provider name, message and insertion strings as a real System-log
+        # record has them (setting number first, then the HRESULT).
+        $e = ConvertTo-DevKitSystemErrorEntry -EventRecord (New-TestEventRecord -Level 2 -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -Id 2042 -Message "Config Read Failed`r`n`r`nConfig:    18`r`nError:    Access is denied." -Properties '18', '-2147024891')
+        $e.severity | Should -Be 'warning'
+        $e.meta.knownTransient | Should -BeTrue
+        $e.title | Should -Be 'Config Read Failed'
+        $e.detail | Should -Match 'Config:\s+18'
+    }
+
+    It "keeps a firewall Config Read Failed about another setting an error" {
+        $e = ConvertTo-DevKitSystemErrorEntry -EventRecord (New-TestEventRecord -Level 2 -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -Id 2042 -Message "Config Read Failed`r`n`r`nConfig:    7`r`nError:    The parameter is incorrect." -Properties '7', '-2147024809')
+        $e.severity | Should -Be 'error'
+        $e.meta.Contains('knownTransient') | Should -BeFalse
+    }
+
+    It "demotes the OpenSSH server's shutdown-time 7031, read from the first insertion string" {
+        # A real record's first five insertion strings (the sixth, binary, is
+        # left out), with a 60-second recovery delay.
+        $e = ConvertTo-DevKitSystemErrorEntry -EventRecord (New-TestEventRecord -Level 2 -Provider 'Service Control Manager' -Id 7031 -Message 'The OpenSSH SSH Server service terminated unexpectedly.  It has done this 1 time(s).  The following corrective action will be taken in 60000 milliseconds: Restart the service.' -Properties 'OpenSSH SSH Server', '1', '60000', '1', 'Restart the service')
+        $e.severity | Should -Be 'warning'
+        $e.meta.knownTransient | Should -BeTrue
+        $e.detail | Should -Match 'Win32-OpenSSH#2171'
+    }
+
+    It "keeps another service's 7031 an error" {
+        $e = ConvertTo-DevKitSystemErrorEntry -EventRecord (New-TestEventRecord -Level 2 -Provider 'Service Control Manager' -Id 7031 -Message 'The Print Spooler service terminated unexpectedly.' -Properties 'Print Spooler', '1', '60000', '1', 'Restart the service')
+        $e.severity | Should -Be 'error'
+        $e.meta.Contains('knownTransient') | Should -BeFalse
     }
 
     It "keeps the title one-line (the note rides in detail only)" {
