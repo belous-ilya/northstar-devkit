@@ -218,7 +218,8 @@ function Get-DevKitEventSeverity {
 # 7031 covers every service, and only one service's 7031 is known noise.
 # For SCM events that string is the service's display name, matched exactly
 # as the event records it. Windows' own services have localized display
-# names, so a three-part key is only reliable for a third-party service.
+# names, so a three-part key on a service name is only reliable for a
+# third-party service. For the firewall's 2042 it is the setting number.
 
 $script:DevKitKnownTransientEvents = @{
     # Installation Failure - e.g. 0x80073D02 (ERROR_PACKAGES_IN_USE): the
@@ -243,14 +244,17 @@ $script:DevKitKnownTransientEvents = @{
     # 2026-12-05 on two PCs on Windows 11 build 26300, on every boot since
     # install, with all three profiles enabled, their rules loaded and no
     # Group Policy firewall settings. Stock Windows behaviour, not OS-fixable.
+    # Keyed on the setting number (the first insertion string), so a 2042
+    # about any other setting stays an error.
+    'Windows Firewall With Advanced Security|2042|18' = 'The Windows Firewall service could not read one of its settings (setting 18) while starting. With "Access is denied", twice at each boot, this is stock Windows 11 behaviour: the firewall still starts and enforces its rules, and there is nothing to fix. Only act if the error is not "Access is denied", or it appears outside a boot: run "Get-NetFirewallProfile" and confirm every profile shows Enabled True.'
     # Win32-OpenSSH's sshd exits without reporting SERVICE_STOPPED when
-    # Windows shuts down, so SCM logs it as a crash once per restart.
-    # Upstream bug PowerShell/Win32-OpenSSH#2171 (open since 2023-10).
-    # Confirmed 2026-12-05 with OpenSSH 10.4p1: one PC logged it at each of
-    # its 9 shutdowns since install and at no other time; a second PC logs
-    # it too.
-    'Service Control Manager|7031|OpenSSH SSH Server' = 'The OpenSSH server does not tell Windows it has stopped when the PC shuts down or restarts, so Windows logs it as a crash once per restart (upstream bug PowerShell/Win32-OpenSSH#2171). Expected after every restart. It is a real crash only if it appears with no restart just before it: then read the "OpenSSH/Operational" event log and confirm "Get-Service sshd" shows Running.'
-    'Windows Firewall With Advanced Security|2042' ='The Windows Firewall service could not read one of its settings while starting. "Config: 18" with "Access is denied", twice at each boot, is stock Windows 11 behaviour: the firewall still starts and enforces its rules, and there is nothing to fix. Only act if it names another setting or error, or appears outside a boot: run "Get-NetFirewallProfile" and confirm every profile shows Enabled True.'
+    # Windows shuts down, so SCM logs it as a crash at every shutdown: once
+    # when the recovery action waits longer than the shutdown takes, two or
+    # three times with the installer's restart-after-0-ms default. Upstream
+    # bug PowerShell/Win32-OpenSSH#2171 (open since 2023-10). Confirmed
+    # 2026-12-05 with OpenSSH 10.4p1: one PC logged it at each of its 9
+    # shutdowns since install and at no other time; a second PC logs it too.
+    'Service Control Manager|7031|OpenSSH SSH Server' = 'The OpenSSH server does not tell Windows it has stopped when the PC shuts down or restarts, so Windows logs it as a crash at every restart (upstream bug PowerShell/Win32-OpenSSH#2171). Expected after every restart. It is a real crash only if it appears with no restart just before it: then read the "OpenSSH/Operational" event log and confirm "Get-Service sshd" shows Running.'
 }
 
 function Get-DevKitKnownTransientEventNote {

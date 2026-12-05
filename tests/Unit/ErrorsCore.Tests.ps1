@@ -449,7 +449,7 @@ Describe "Get-DevKitKnownTransientEventNote" {
         Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-HAL' -EventId 21 | Should -Match 'BIOS/UEFI'
         Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-BitLocker-Driver' -EventId 24641 | Should -Match 'Get-BitLockerVolume'
         Get-DevKitKnownTransientEventNote -Provider 'Application Hang' -EventId 1002 | Should -Match 'self-resolved'
-        Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -EventId 2042 | Should -Match 'Get-NetFirewallProfile'
+        Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -EventId 2042 -Subject '18' | Should -Match 'Get-NetFirewallProfile'
     }
 
     It "matches the short source name too (the Microsoft-Windows- prefix is normalized away)" {
@@ -476,6 +476,9 @@ Describe "Get-DevKitKnownTransientEventNote" {
         Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 -Subject 'Print Spooler' | Should -BeNullOrEmpty
         Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 -Subject 'OpenSSH SSH Server (test)' | Should -BeNullOrEmpty
         Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7000 -Subject 'OpenSSH SSH Server' | Should -BeNullOrEmpty
+        # The firewall's 2042 is known noise only for setting 18.
+        Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -EventId 2042 | Should -BeNullOrEmpty
+        Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -EventId 2042 -Subject '7' | Should -BeNullOrEmpty
     }
 
     It "still matches a two-part entry when a subject is passed" {
@@ -535,16 +538,24 @@ Describe "ConvertTo-DevKitSystemErrorEntry known-transient classification" {
     }
 
     It "demotes the boot-time firewall Config Read Failed event, as Get-WinEvent reports it" {
-        # Provider name and message shape copied from a real System-log record.
-        $e = ConvertTo-DevKitSystemErrorEntry -EventRecord (New-TestEventRecord -Level 2 -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -Id 2042 -Message "Config Read Failed`r`n`r`nConfig:    18`r`nError:    Access is denied.")
+        # Provider name, message and insertion strings as a real System-log
+        # record has them (setting number first, then the HRESULT).
+        $e = ConvertTo-DevKitSystemErrorEntry -EventRecord (New-TestEventRecord -Level 2 -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -Id 2042 -Message "Config Read Failed`r`n`r`nConfig:    18`r`nError:    Access is denied." -Properties '18', '-2147024891')
         $e.severity | Should -Be 'warning'
         $e.meta.knownTransient | Should -BeTrue
         $e.title | Should -Be 'Config Read Failed'
         $e.detail | Should -Match 'Config:\s+18'
     }
 
+    It "keeps a firewall Config Read Failed about another setting an error" {
+        $e = ConvertTo-DevKitSystemErrorEntry -EventRecord (New-TestEventRecord -Level 2 -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -Id 2042 -Message "Config Read Failed`r`n`r`nConfig:    7`r`nError:    The parameter is incorrect." -Properties '7', '-2147024809')
+        $e.severity | Should -Be 'error'
+        $e.meta.Contains('knownTransient') | Should -BeFalse
+    }
+
     It "demotes the OpenSSH server's shutdown-time 7031, read from the first insertion string" {
-        # Insertion strings and message copied from a real System-log record.
+        # A real record's first five insertion strings (the sixth, binary, is
+        # left out), with a 60-second recovery delay.
         $e = ConvertTo-DevKitSystemErrorEntry -EventRecord (New-TestEventRecord -Level 2 -Provider 'Service Control Manager' -Id 7031 -Message 'The OpenSSH SSH Server service terminated unexpectedly.  It has done this 1 time(s).  The following corrective action will be taken in 60000 milliseconds: Restart the service.' -Properties 'OpenSSH SSH Server', '1', '60000', '1', 'Restart the service')
         $e.severity | Should -Be 'warning'
         $e.meta.knownTransient | Should -BeTrue
