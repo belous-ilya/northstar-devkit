@@ -231,6 +231,12 @@ $script:DevKitKnownTransientEvents = @{
     # A program stopped responding and Windows closed it - self-resolved by
     # design.
     'Application Hang|1002'  = 'An application hung and Windows closed it (self-resolved). Noise unless the same program starts recurring with a pattern.'
+    # Config Read Failed: setting 18, error 0x80070005 (access denied),
+    # logged twice as the firewall service starts at every boot. Confirmed
+    # 2026-12-05 on two PCs on Windows 11 build 26300, on every boot since
+    # install, with all three profiles enabled, their rules loaded and no
+    # Group Policy firewall settings. Stock Windows behaviour, not OS-fixable.
+    'Windows Firewall With Advanced Security|2042' = 'The Windows Firewall service could not read one of its settings while starting. "Config: 18" with "Access is denied", twice at each boot, is stock Windows 11 behaviour: the firewall still starts and enforces its rules, and there is nothing to fix. Only act if it names another setting or error, or appears outside a boot: run "Get-NetFirewallProfile" and confirm every profile shows Enabled True.'
 }
 
 function Get-DevKitKnownTransientEventNote {

@@ -445,6 +445,7 @@ Describe "Get-DevKitKnownTransientEventNote" {
         Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-HAL' -EventId 21 | Should -Match 'BIOS/UEFI'
         Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-BitLocker-Driver' -EventId 24641 | Should -Match 'Get-BitLockerVolume'
         Get-DevKitKnownTransientEventNote -Provider 'Application Hang' -EventId 1002 | Should -Match 'self-resolved'
+        Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -EventId 2042 | Should -Match 'Get-NetFirewallProfile'
     }
 
     It "matches the short source name too (the Microsoft-Windows- prefix is normalized away)" {
@@ -457,6 +458,7 @@ Describe "Get-DevKitKnownTransientEventNote" {
         Get-DevKitKnownTransientEventNote -Provider 'Perflib-ish' -EventId 1023 | Should -BeNullOrEmpty
         Get-DevKitKnownTransientEventNote -Provider '' -EventId 1023 | Should -BeNullOrEmpty
         Get-DevKitKnownTransientEventNote -Provider 'Perflib' -EventId $null | Should -BeNullOrEmpty
+        Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -EventId 2043 | Should -BeNullOrEmpty
     }
 }
 
@@ -509,6 +511,15 @@ Describe "ConvertTo-DevKitSystemErrorEntry known-transient classification" {
         $e.detail | Should -Match 'lodctr /R'
         # The original message survives the annotation.
         $e.detail | Should -Match 'sysmain\.dll'
+    }
+
+    It "demotes the boot-time firewall Config Read Failed event, as Get-WinEvent reports it" {
+        # Provider name and message shape copied from a real System-log record.
+        $e = ConvertTo-DevKitSystemErrorEntry -EventRecord (New-TestEventRecord -Level 2 -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -Id 2042 -Message "Config Read Failed`r`n`r`nConfig:    18`r`nError:    Access is denied.")
+        $e.severity | Should -Be 'warning'
+        $e.meta.knownTransient | Should -BeTrue
+        $e.title | Should -Be 'Config Read Failed'
+        $e.detail | Should -Match 'Config:\s+18'
     }
 
     It "keeps the title one-line (the note rides in detail only)" {
