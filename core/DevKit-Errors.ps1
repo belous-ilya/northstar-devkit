@@ -212,6 +212,13 @@ function Get-DevKitEventSeverity {
 #
 # Add an entry only after a real machine report has confirmed the event is
 # transient and self-resolving.
+#
+# A key may carry a third part, the event's first insertion string, for an
+# id that one provider logs about many subjects: Service Control Manager's
+# 7031 covers every service, and only one service's 7031 is known noise.
+# For SCM events that string is the service's display name, matched exactly
+# as the event records it. Windows' own services have localized display
+# names, so a three-part key is only reliable for a third-party service.
 
 $script:DevKitKnownTransientEvents = @{
     # Installation Failure - e.g. 0x80073D02 (ERROR_PACKAGES_IN_USE): the
@@ -236,25 +243,37 @@ $script:DevKitKnownTransientEvents = @{
     # 2026-12-05 on two PCs on Windows 11 build 26300, on every boot since
     # install, with all three profiles enabled, their rules loaded and no
     # Group Policy firewall settings. Stock Windows behaviour, not OS-fixable.
-    'Windows Firewall With Advanced Security|2042' = 'The Windows Firewall service could not read one of its settings while starting. "Config: 18" with "Access is denied", twice at each boot, is stock Windows 11 behaviour: the firewall still starts and enforces its rules, and there is nothing to fix. Only act if it names another setting or error, or appears outside a boot: run "Get-NetFirewallProfile" and confirm every profile shows Enabled True.'
+    # Win32-OpenSSH's sshd exits without reporting SERVICE_STOPPED when
+    # Windows shuts down, so SCM logs it as a crash once per restart.
+    # Upstream bug PowerShell/Win32-OpenSSH#2171 (open since 2023-10).
+    # Confirmed 2026-12-05 with OpenSSH 10.4p1: one PC logged it at each of
+    # its 9 shutdowns since install and at no other time; a second PC logs
+    # it too.
+    'Service Control Manager|7031|OpenSSH SSH Server' = 'The OpenSSH server does not tell Windows it has stopped when the PC shuts down or restarts, so Windows logs it as a crash once per restart (upstream bug PowerShell/Win32-OpenSSH#2171). Expected after every restart. It is a real crash only if it appears with no restart just before it: then read the "OpenSSH/Operational" event log and confirm "Get-Service sshd" shows Running.'
+    'Windows Firewall With Advanced Security|2042' ='The Windows Firewall service could not read one of its settings while starting. "Config: 18" with "Access is denied", twice at each boot, is stock Windows 11 behaviour: the firewall still starts and enforces its rules, and there is nothing to fix. Only act if it names another setting or error, or appears outside a boot: run "Get-NetFirewallProfile" and confirm every profile shows Enabled True.'
 }
 
 function Get-DevKitKnownTransientEventNote {
     <#
     .SYNOPSIS
         The "what this is / what to do" annotation for a CONFIRMED
-        transient Windows event, or $null when the (provider, id) pair is
-        not in the known-transient table.
+        transient Windows event, or $null when neither its (provider, id,
+        subject) nor its (provider, id) is in the known-transient table.
     .DESCRIPTION
         Exact match only - no heuristics. Provider names are compared
         case-insensitively (PowerShell hashtable keys already are) and with
         any "Microsoft-Windows-" prefix stripped, so the long provider name
         Get-WinEvent returns ("Microsoft-Windows-Perflib") and the short
         source name Event Viewer shows ("Perflib") hit the same entry.
+    .PARAMETER Subject
+        The event's first insertion string (for Service Control Manager
+        events, the service's display name). A three-part entry for it wins
+        over a two-part one; without it only two-part entries can match.
     #>
     param(
         [AllowNull()][AllowEmptyString()][string]$Provider,
-        $EventId
+        $EventId,
+        [AllowNull()][AllowEmptyString()][string]$Subject
     )
 
     if ([string]::IsNullOrWhiteSpace($Provider)) { return $null }
@@ -262,6 +281,12 @@ function Get-DevKitKnownTransientEventNote {
 
     $normalized = $Provider.Trim() -replace '^Microsoft-Windows-', ''
     $key = "$normalized|$EventId"
+    if (-not [string]::IsNullOrWhiteSpace($Subject)) {
+        $subjectKey = "$key|$($Subject.Trim())"
+        if ($script:DevKitKnownTransientEvents.Contains($subjectKey)) {
+            return $script:DevKitKnownTransientEvents[$subjectKey]
+        }
+    }
     if ($script:DevKitKnownTransientEvents.Contains($key)) {
         return $script:DevKitKnownTransientEvents[$key]
     }
@@ -309,6 +334,14 @@ function ConvertTo-DevKitSystemErrorEntry {
     $timeCreated = $null
     try { $timeCreated = $EventRecord.TimeCreated } catch { $timeCreated = $null }
 
+    # The first insertion string - for Service Control Manager events, the
+    # service's display name. Records without Properties simply have none.
+    $subject = $null
+    try {
+        $properties = @($EventRecord.Properties)
+        if ($properties.Count -gt 0 -and $null -ne $properties[0]) { $subject = [string]$properties[0].Value }
+    } catch { $subject = $null }
+
     $fallbackTitle = "$logName event $eventId from $provider".Trim()
     $title = ConvertTo-DevKitErrorTitle -Message $message -Fallback $fallbackTitle
 
@@ -326,7 +359,7 @@ function ConvertTo-DevKitSystemErrorEntry {
         levelName = $levelName
     }
 
-    $knownNote = Get-DevKitKnownTransientEventNote -Provider $provider -EventId $eventId
+    $knownNote = Get-DevKitKnownTransientEventNote -Provider $provider -EventId $eventId -Subject $subject
     if ($null -ne $knownNote) {
         # Demote, never drop - see the table's comment for why recurrence
         # must stay visible. The title is untouched (and stays one line);

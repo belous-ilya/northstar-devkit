@@ -35,7 +35,10 @@ BeforeAll {
             [string]$LogName = 'System',
             $Message = 'Something went wrong',
             [int64]$RecordId = 42,
-            $TimeCreated = ([datetime]::new(2026, 8, 26, 1, 2, 3, [DateTimeKind]::Utc))
+            $TimeCreated = ([datetime]::new(2026, 8, 26, 1, 2, 3, [DateTimeKind]::Utc)),
+            # Insertion strings, in order; each becomes an EventProperty-like
+            # object with a Value, as Get-WinEvent's Properties list has.
+            [string[]]$Properties = @()
         )
         return [PSCustomObject]@{
             Level            = $Level
@@ -46,6 +49,7 @@ BeforeAll {
             Message          = $Message
             RecordId         = $RecordId
             TimeCreated      = $TimeCreated
+            Properties       = @($Properties | ForEach-Object { [PSCustomObject]@{ Value = $_ } })
         }
     }
 
@@ -460,6 +464,23 @@ Describe "Get-DevKitKnownTransientEventNote" {
         Get-DevKitKnownTransientEventNote -Provider 'Perflib' -EventId $null | Should -BeNullOrEmpty
         Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -EventId 2043 | Should -BeNullOrEmpty
     }
+
+    It "matches a three-part entry only with that exact subject" {
+        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 -Subject 'OpenSSH SSH Server' | Should -Match 'Win32-OpenSSH#2171'
+        # Hashtable keys compare case-insensitively, like the two-part keys.
+        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 -Subject 'openssh ssh server' | Should -Not -BeNullOrEmpty
+    }
+
+    It "does not let a three-part entry match without its subject, or with another one" {
+        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 | Should -BeNullOrEmpty
+        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 -Subject 'Print Spooler' | Should -BeNullOrEmpty
+        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 -Subject 'OpenSSH SSH Server (test)' | Should -BeNullOrEmpty
+        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7000 -Subject 'OpenSSH SSH Server' | Should -BeNullOrEmpty
+    }
+
+    It "still matches a two-part entry when a subject is passed" {
+        Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Perflib' -EventId 1023 -Subject 'sysmain' | Should -Match 'lodctr /R'
+    }
 }
 
 Describe "Test-DevKitWinEventNoMatch" {
@@ -520,6 +541,20 @@ Describe "ConvertTo-DevKitSystemErrorEntry known-transient classification" {
         $e.meta.knownTransient | Should -BeTrue
         $e.title | Should -Be 'Config Read Failed'
         $e.detail | Should -Match 'Config:\s+18'
+    }
+
+    It "demotes the OpenSSH server's shutdown-time 7031, read from the first insertion string" {
+        # Insertion strings and message copied from a real System-log record.
+        $e = ConvertTo-DevKitSystemErrorEntry -EventRecord (New-TestEventRecord -Level 2 -Provider 'Service Control Manager' -Id 7031 -Message 'The OpenSSH SSH Server service terminated unexpectedly.  It has done this 1 time(s).  The following corrective action will be taken in 60000 milliseconds: Restart the service.' -Properties 'OpenSSH SSH Server', '1', '60000', '1', 'Restart the service')
+        $e.severity | Should -Be 'warning'
+        $e.meta.knownTransient | Should -BeTrue
+        $e.detail | Should -Match 'Win32-OpenSSH#2171'
+    }
+
+    It "keeps another service's 7031 an error" {
+        $e = ConvertTo-DevKitSystemErrorEntry -EventRecord (New-TestEventRecord -Level 2 -Provider 'Service Control Manager' -Id 7031 -Message 'The Print Spooler service terminated unexpectedly.' -Properties 'Print Spooler', '1', '60000', '1', 'Restart the service')
+        $e.severity | Should -Be 'error'
+        $e.meta.Contains('knownTransient') | Should -BeFalse
     }
 
     It "keeps the title one-line (the note rides in detail only)" {
