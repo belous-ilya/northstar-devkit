@@ -319,11 +319,18 @@ function Get-DevKitKnownTransientEventNote {
 # (committed 2026-12-05, never released) it does not hide a real sshd crash.
 #
 # A window opens at User32 1074 (a process asked Windows to shut down or
-# restart) and closes at the next Kernel-General 13 (the OS stopped). It
-# opens a few seconds early, because a sign-out or power-button shutdown
-# logs its 1074 only once the session has begun closing (explorer's DCOM
-# 10010 was seen 1s before its 1074), and it is capped, so a shutdown that
-# was cancelled (`shutdown /a`) cannot hold a window open.
+# restart) and closes at the first sign that the shutdown is over:
+# Kernel-General 13 (the OS stopped), or, for a shutdown that never logs a
+# 13, Kernel-Power 42 (Fast Startup's hybrid shutdown is a hibernate),
+# Kernel-General 12 or EventLog 6005 (the next boot after a hard power-off)
+# or Kernel-Power 107 (a resume). It is also capped, so a shutdown that was
+# cancelled (`shutdown /a`) cannot hold a window open for long.
+#
+# For DCOM only, the window opens a few seconds early: a sign-out or
+# power-button shutdown logs its 1074 only once the session has begun
+# closing, and explorer's DCOM 10010 was seen 1s before its 1074. Service
+# events get no lead, because a service whose recovery action is "Restart
+# the computer" logs its real crash just BEFORE the 1074 that it causes.
 
 $script:DevKitShutdownTimeEvents = @{
     'Service Control Manager|7031' = $true
@@ -331,6 +338,11 @@ $script:DevKitShutdownTimeEvents = @{
     'Service Control Manager|7000' = $true
     'DistributedCOM|10010'         = $true
     'DistributedCOM|10005'         = $true
+}
+# The events the window opens early for (see above).
+$script:DevKitShutdownLeadEvents = @{
+    'DistributedCOM|10010' = $true
+    'DistributedCOM|10005' = $true
 }
 $script:DevKitShutdownWindowLeadSeconds = 10
 $script:DevKitShutdownWindowMaxMinutes = 30
@@ -353,7 +365,8 @@ function Get-DevKitShutdownWindows {
     <#
     .SYNOPSIS
         Turns shutdown-marker events into time windows, one per shutdown
-        request: from its User32 1074 to the next Kernel-General 13.
+        request: from its User32 1074 to the next event that ends it
+        (Kernel-General 13 or 12, Kernel-Power 42 or 107, EventLog 6005).
     .DESCRIPTION
         Takes anything with the EventLogRecord surface (ProviderName / Id /
         TimeCreated / Properties), so tests can feed plain objects. Records
@@ -365,7 +378,7 @@ function Get-DevKitShutdownWindows {
     param([AllowNull()][object[]]$Markers)
 
     $requests = [System.Collections.Generic.List[object]]::new()
-    $stops = [System.Collections.Generic.List[datetime]]::new()
+    $ends = [System.Collections.Generic.List[datetime]]::new()
     foreach ($marker in @($Markers)) {
         if ($null -eq $marker) { continue }
         try {
@@ -386,20 +399,24 @@ function Get-DevKitShutdownWindows {
                 $action = ''
                 if ($properties.Count -gt 4 -and $null -ne $properties[4]) { $action = ([string]$properties[4].Value).Trim() }
                 $requests.Add([pscustomobject]@{ Time = $time; RequestedBy = $by; Action = $action })
-            } elseif ($provider -eq 'Microsoft-Windows-Kernel-General' -and $id -eq 13) {
-                $stops.Add($time)
+            } elseif (($provider -eq 'Microsoft-Windows-Kernel-General' -and ($id -eq 13 -or $id -eq 12)) -or
+                ($provider -eq 'Microsoft-Windows-Kernel-Power' -and ($id -eq 42 -or $id -eq 107)) -or
+                ($provider -eq 'EventLog' -and $id -eq 6005)) {
+                # 13 OS stopped; 42 entering sleep or hybrid shutdown; 12 OS
+                # started, 6005 event log started (a boot); 107 resumed.
+                $ends.Add($time)
             }
         } catch { continue }
     }
 
-    $sortedStops = @($stops | Sort-Object)
+    $sortedEnds = @($ends | Sort-Object)
     $windows = [System.Collections.Generic.List[object]]::new()
     foreach ($request in @($requests | Sort-Object -Property Time)) {
         $cap = $request.Time.AddMinutes($script:DevKitShutdownWindowMaxMinutes)
         $end = $cap
-        foreach ($stop in $sortedStops) {
-            if ($stop -ge $request.Time) {
-                if ($stop -lt $cap) { $end = $stop }
+        foreach ($candidate in $sortedEnds) {
+            if ($candidate -ge $request.Time) {
+                if ($candidate -lt $cap) { $end = $candidate }
                 break
             }
         }
@@ -436,10 +453,13 @@ function Get-DevKitShutdownTimeNote {
     $time = ConvertTo-DevKitUtcTime $TimeCreated
     if ($null -eq $time) { return $null }
 
+    $lead = 0
+    if ($script:DevKitShutdownLeadEvents.Contains($key)) { $lead = $script:DevKitShutdownWindowLeadSeconds }
+
     $match = $null
     foreach ($window in @($Windows)) {
         if ($null -eq $window) { continue }
-        if ($time -ge $window.Start.AddSeconds(-$script:DevKitShutdownWindowLeadSeconds) -and $time -le $window.End) {
+        if ($time -ge $window.Start.AddSeconds(-$lead) -and $time -le $window.End) {
             $match = $window
             break
         }
@@ -620,7 +640,7 @@ function Get-DevKitSystemErrors {
     try {
         $markers = @(Get-WinEvent -FilterHashtable @{
                 LogName   = 'System'
-                Id        = 1074, 13
+                Id        = 1074, 13, 12, 42, 107, 6005
                 StartTime = (Get-Date).AddHours(-$Hours - 1)
             } -ErrorAction Stop)
         $shutdownWindows = @(Get-DevKitShutdownWindows -Markers $markers)

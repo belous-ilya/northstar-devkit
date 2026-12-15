@@ -636,6 +636,11 @@ Describe "shutdown-time events" {
             return [PSCustomObject]@{ ProviderName = 'Microsoft-Windows-Kernel-General'; Id = 13; TimeCreated = $Time; Properties = @() }
         }
 
+        function Get-TestMarker {
+            param([string]$Provider, [int]$Id, $Time)
+            return [PSCustomObject]@{ ProviderName = $Provider; Id = $Id; TimeCreated = $Time; Properties = @() }
+        }
+
         function Get-TestSshdCrash {
             param($Time)
             return New-TestEventRecord -Level 2 -Provider 'Service Control Manager' -Id 7031 -TimeCreated $Time `
@@ -699,6 +704,30 @@ Describe "shutdown-time events" {
             $w.Count | Should -Be 0
             @(Get-DevKitShutdownWindows -Markers $null).Count | Should -Be 0
         }
+
+        It "ends a shutdown that logs no OS stop at <Name>" -TestCases @(
+            @{ Name = 'Fast Startup''s hybrid shutdown (Kernel-Power 42)'; Provider = 'Microsoft-Windows-Kernel-Power'; Id = 42 }
+            @{ Name = 'the next boot (Kernel-General 12)'; Provider = 'Microsoft-Windows-Kernel-General'; Id = 12 }
+            @{ Name = 'the next boot (EventLog 6005)'; Provider = 'EventLog'; Id = 6005 }
+            @{ Name = 'a resume (Kernel-Power 107)'; Provider = 'Microsoft-Windows-Kernel-Power'; Id = 107 }
+        ) {
+            $w = @(Get-DevKitShutdownWindows -Markers @(
+                    (Get-TestShutdownRequest -Time (Get-TestLocalTime 9 0 0) -Action 'power off'),
+                    (Get-TestMarker -Provider $Provider -Id $Id -Time (Get-TestLocalTime 9 0 20))
+                ))
+            $w.Count | Should -Be 1
+            $w[0].End | Should -Be ((Get-TestLocalTime 9 0 20).ToUniversalTime())
+        }
+
+        It "does not end a window at another provider's 12/42/107/6005" {
+            $w = @(Get-DevKitShutdownWindows -Markers @(
+                    (Get-TestShutdownRequest -Time (Get-TestLocalTime 9 0 0)),
+                    (Get-TestMarker -Provider 'Some-Other-Provider' -Id 42 -Time (Get-TestLocalTime 9 0 5)),
+                    (Get-TestMarker -Provider 'Some-Other-Provider' -Id 6005 -Time (Get-TestLocalTime 9 0 6)),
+                    (Get-TestOsStop -Time (Get-TestLocalTime 9 0 20))
+                ))
+            $w[0].End | Should -Be ((Get-TestLocalTime 9 0 20).ToUniversalTime())
+        }
     }
 
     Context "Get-DevKitShutdownTimeNote" {
@@ -720,6 +749,22 @@ Describe "shutdown-time events" {
 
         It "covers a few seconds before the request, where a sign-out shutdown logs explorer's DCOM 10010" {
             Get-DevKitShutdownTimeNote -Provider 'Microsoft-Windows-DistributedCOM' -EventId 10010 -TimeCreated (Get-TestLocalTime 16 20 59) -Windows $script:Windows | Should -Not -BeNullOrEmpty
+        }
+
+        It "gives a service event no lead: a crash just before the request may be what caused the restart" {
+            # A service whose recovery action is "Restart the computer" logs its
+            # crash, then SCM asks for the restart: the crash comes first.
+            Get-DevKitShutdownTimeNote -Provider 'Service Control Manager' -EventId 7031 -TimeCreated (Get-TestLocalTime 16 20 55) -Windows $script:Windows | Should -BeNullOrEmpty
+            Get-DevKitShutdownTimeNote -Provider 'Service Control Manager' -EventId 7000 -TimeCreated (Get-TestLocalTime 16 20 59) -Windows $script:Windows | Should -BeNullOrEmpty
+        }
+
+        It "does not hide a failure at the next boot after a shutdown that logged no OS stop" {
+            $hybrid = @(Get-DevKitShutdownWindows -Markers @(
+                    (Get-TestShutdownRequest -Time (Get-TestLocalTime 9 0 0) -Action 'power off'),
+                    (Get-TestMarker -Provider 'Microsoft-Windows-Kernel-Power' -Id 42 -Time (Get-TestLocalTime 9 0 20)),
+                    (Get-TestMarker -Provider 'Microsoft-Windows-Kernel-Power' -Id 107 -Time (Get-TestLocalTime 9 10 0))
+                ))
+            Get-DevKitShutdownTimeNote -Provider 'Service Control Manager' -EventId 7000 -TimeCreated (Get-TestLocalTime 9 10 30) -Windows $hybrid | Should -BeNullOrEmpty
         }
 
         It "does not mark the same event outside every window - that is a real crash" {

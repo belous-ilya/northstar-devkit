@@ -28,9 +28,10 @@ the fixes of 2026-12-05, which were merged but never released.
   shutdown (upstream bug PowerShell/Win32-OpenSSH#2171), and explorer's
   DCOM 10010 does the same kind of thing. A service crash or failed start
   (7031, 7034, 7000) or a DCOM timeout (10010, 10005) is now marked
-  harmless only when it falls between a shutdown request and the OS
-  stopping. The same event at any other time is a real crash and stays an
-  error, for any service.
+  harmless only when it falls between a shutdown request and the end of
+  that shutdown: the OS stopping, or, when no stop was logged, the next
+  sleep, boot or resume. The same event at any other time is a real crash
+  and stays an error, for any service.
 - **The firewall's boot-time "Config Read Failed" (setting 18, Access is
   denied) is marked harmless**, and only for that setting.
 - **"starting lane ... for its first request" no longer shows as a DevKit
