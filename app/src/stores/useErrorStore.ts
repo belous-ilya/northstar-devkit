@@ -18,10 +18,11 @@ import { create } from "zustand";
  * `timestamp`, rather than N rows burying everything else. That matters
  * because a broken poll can fire every 2 seconds indefinitely.
  *
- * "Unseen" (the badge) means: not a known-harmless Windows event, and newer
- * than what the user last looked at. What they last looked at is a
- * per-source timestamp kept in localStorage, so it survives a restart and a
- * "Clear all" - before, both made the whole last 24 hours "new" again.
+ * "Unseen" (the badge) means: not a known-harmless Windows event, and a
+ * fault the user has not looked at since it last happened. What they looked
+ * at is kept per fault (dedupeKey -> newest occurrence seen) in
+ * localStorage, so it survives a restart and a "Clear all" - before, both
+ * made the whole last 24 hours "new" again.
  */
 
 export type ErrorSource = "system" | "app";
@@ -46,6 +47,11 @@ export interface ErrorEntry {
   dedupeKey: string;
   /** Anything source-specific worth showing in the detail view. */
   meta?: Record<string, unknown>;
+  /**
+   * The producer had no time for this occurrence, so `timestamp` is when
+   * DevKit received it, not when it happened.
+   */
+  timeIsArrival?: boolean;
 }
 
 /** An entry as reported by a producer - the store fills in id/count/dedupeKey. */
@@ -53,13 +59,13 @@ export type ErrorInput = Omit<ErrorEntry, "id" | "count" | "dedupeKey"> & {
   dedupeKey?: string;
 };
 
-/** Per source, the newest entry timestamp (ISO 8601) the user has looked at. */
-export type SeenUntil = Partial<Record<ErrorSource, string>>;
+/** Per fault (dedupeKey), the newest occurrence time the user has looked at, in ms since the epoch. */
+export type SeenMarks = Record<string, number>;
 
 interface ErrorState {
   entries: ErrorEntry[];
   /** What the user has already looked at - drives the unseen badge. Persisted. */
-  seenUntil: SeenUntil;
+  seen: SeenMarks;
   /** Most recent errors.system / errors.app fetch failure, if any. */
   fetchError: string | null;
 
@@ -109,31 +115,79 @@ export function isKnownHarmless(entry: Pick<ErrorEntry, "meta">): boolean {
   return entry.meta?.knownTransient === true;
 }
 
-/** True when the user has already looked at this entry's newest occurrence. */
-export function isSeen(entry: Pick<ErrorEntry, "source" | "timestamp">, seenUntil: SeenUntil): boolean {
-  const mark = timeOf(seenUntil[entry.source]);
-  const t = timeOf(entry.timestamp);
-  return mark !== null && t !== null && t <= mark;
+/**
+ * When the entry's fault last HAPPENED, or null when its timestamp says
+ * nothing about that: a collector-failure row is re-stamped "now" on every
+ * poll, and a wire entry without a usable time gets the time it arrived.
+ * For those, having looked at the fault once is what counts - comparing
+ * their times would re-light the badge on every poll.
+ */
+function occurrenceTime(entry: Pick<ErrorEntry, "timestamp" | "meta" | "timeIsArrival">): number | null {
+  if (entry.timeIsArrival === true || entry.meta?.collectorFailure === true) return null;
+  return timeOf(entry.timestamp);
+}
+
+/**
+ * True when the user has already looked at this fault's newest occurrence.
+ * Tracked per fault (dedupeKey), not per source: DevKit errors arrive from
+ * two producers out of time order (live captures now, log lines up to two
+ * minutes later), and one "seen up to" time per source let a late log line
+ * land already marked seen.
+ */
+export function isSeen(
+  entry: Pick<ErrorEntry, "dedupeKey" | "timestamp" | "meta" | "timeIsArrival">,
+  seen: SeenMarks,
+): boolean {
+  const mark = seen[entry.dedupeKey];
+  if (mark === undefined) return false;
+  const t = occurrenceTime(entry);
+  return t === null || t <= mark;
 }
 
 /** The badge number: entries that are neither known-harmless nor already seen. */
-export function countUnseen(entries: ErrorEntry[], seenUntil: SeenUntil): number {
-  return entries.reduce((n, e) => (isKnownHarmless(e) || isSeen(e, seenUntil) ? n : n + 1), 0);
+export function countUnseen(entries: ErrorEntry[], seen: SeenMarks): number {
+  return entries.reduce((n, e) => (isKnownHarmless(e) || isSeen(e, seen) ? n : n + 1), 0);
 }
 
-/** The mark after the user has looked at `entries` - per source, never moving backwards. */
-export function advanceSeenUntil(entries: ErrorEntry[], prev: SeenUntil): SeenUntil {
-  const next: SeenUntil = { ...prev };
+/** Faults remembered as seen, at most - the oldest marks go first. */
+const MAX_SEEN_MARKS = 1000;
+
+/** Keeps the newest MAX_SEEN_MARKS marks, so the persisted map cannot grow without bound. */
+function pruneSeenMarks(marks: SeenMarks): SeenMarks {
+  const keys = Object.keys(marks);
+  if (keys.length <= MAX_SEEN_MARKS) return marks;
+  const kept = keys.sort((a, b) => marks[b] - marks[a]).slice(0, MAX_SEEN_MARKS);
+  const out: SeenMarks = {};
+  for (const key of kept) out[key] = marks[key];
+  return out;
+}
+
+/**
+ * The marks after the user has looked at `entries`: each fault's mark moves
+ * up to its newest occurrence and never back. A fault with no occurrence
+ * time is marked with `now`, which only orders it for pruning.
+ */
+export function markSeen(entries: ErrorEntry[], prev: SeenMarks, now: number = Date.now()): SeenMarks {
+  const next: SeenMarks = { ...prev };
   for (const e of entries) {
-    const t = timeOf(e.timestamp);
-    if (t === null) continue;
-    const current = timeOf(next[e.source]);
-    if (current === null || t > current) next[e.source] = new Date(t).toISOString();
+    const t = occurrenceTime(e) ?? now;
+    const current = next[e.dedupeKey];
+    if (current === undefined || t > current) next[e.dedupeKey] = t;
   }
-  return next;
+  return pruneSeenMarks(next);
 }
 
-const SEEN_UNTIL_KEY = "devkit.errorCenter.seenUntil.v1";
+/** Per fault, whichever of the two marks is later. */
+export function mergeSeenMarks(a: SeenMarks, b: SeenMarks): SeenMarks {
+  const out: SeenMarks = { ...a };
+  for (const [key, t] of Object.entries(b)) {
+    const current = out[key];
+    if (current === undefined || t > current) out[key] = t;
+  }
+  return pruneSeenMarks(out);
+}
+
+const SEEN_MARKS_KEY = "devkit.errorCenter.seen.v1";
 
 /** Even reaching for `window.localStorage` throws when site data is blocked (and there is no window in tests). */
 function storage(): Storage | null {
@@ -144,37 +198,43 @@ function storage(): Storage | null {
   }
 }
 
-/** The persisted mark, keeping only values that parse. Never throws: a bad value means "nothing seen". */
-export function parseSeenUntil(raw: string | null): SeenUntil {
+/** The persisted marks, keeping only finite numbers. Never throws: a bad value means "nothing seen". */
+export function parseSeenMarks(raw: string | null): SeenMarks {
   if (!raw) return {};
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const out: SeenUntil = {};
-    for (const source of ["system", "app"] as const) {
-      const value = (parsed as Record<string, unknown>)[source];
-      if (typeof value === "string" && timeOf(value) !== null) out[source] = value;
+    const out: SeenMarks = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
     }
-    return out;
+    return pruneSeenMarks(out);
   } catch {
     return {};
   }
 }
 
-function loadSeenUntil(): SeenUntil {
+function loadSeenMarks(): SeenMarks {
   try {
-    return parseSeenUntil(storage()?.getItem(SEEN_UNTIL_KEY) ?? null);
+    return parseSeenMarks(storage()?.getItem(SEEN_MARKS_KEY) ?? null);
   } catch {
     return {};
   }
 }
 
-function saveSeenUntil(value: SeenUntil): void {
+/**
+ * Writes `value` merged with what is already stored - another window may
+ * have marked more since this one last read it, and a plain write would
+ * move that window's marks back - and returns what was written.
+ */
+function saveSeenMarks(value: SeenMarks): SeenMarks {
+  const merged = mergeSeenMarks(loadSeenMarks(), value);
   try {
-    storage()?.setItem(SEEN_UNTIL_KEY, JSON.stringify(value));
+    storage()?.setItem(SEEN_MARKS_KEY, JSON.stringify(merged));
   } catch {
     // Quota or blocked storage: the badge just forgets across a restart.
   }
+  return merged;
 }
 
 function merge(entries: ErrorEntry[], input: ErrorInput): ErrorEntry[] {
@@ -196,6 +256,7 @@ function merge(entries: ErrorEntry[], input: ErrorInput): ErrorEntry[] {
       timestamp: inputIsNewer ? input.timestamp : prev.timestamp,
       detail: inputIsNewer ? input.detail : prev.detail,
       meta: inputIsNewer ? (input.meta ?? prev.meta) : prev.meta,
+      timeIsArrival: inputIsNewer ? input.timeIsArrival : prev.timeIsArrival,
     };
     const next = entries.slice();
     next.splice(existing, 1);
@@ -207,7 +268,7 @@ function merge(entries: ErrorEntry[], input: ErrorInput): ErrorEntry[] {
 
 export const useErrorStore = create<ErrorState>((set, get) => ({
   entries: [],
-  seenUntil: loadSeenUntil(),
+  seen: loadSeenMarks(),
   fetchError: null,
 
   record: (input) => set((s) => ({ entries: merge(s.entries, input) })),
@@ -226,38 +287,22 @@ export const useErrorStore = create<ErrorState>((set, get) => ({
   // The seen mark stays: what comes back on the next poll was already seen.
   clearAll: () => set({ entries: [] }),
 
-  markAllSeen: () =>
-    set((s) => {
-      const seenUntil = advanceSeenUntil(s.entries, s.seenUntil);
-      saveSeenUntil(seenUntil);
-      return { seenUntil };
-    }),
+  markAllSeen: () => set((s) => ({ seen: saveSeenMarks(markSeen(s.entries, s.seen)) })),
 
   setFetchError: (message) => set({ fetchError: message }),
 
   unseenCount: () => {
-    const { entries, seenUntil } = get();
-    return countUnseen(entries, seenUntil);
+    const { entries, seen } = get();
+    return countUnseen(entries, seen);
   },
 }));
-
-/** Per source, whichever of the two marks is later. */
-export function laterSeenUntil(a: SeenUntil, b: SeenUntil): SeenUntil {
-  const out: SeenUntil = { ...a };
-  for (const source of ["system", "app"] as const) {
-    const tb = timeOf(b[source]);
-    const ta = timeOf(a[source]);
-    if (tb !== null && (ta === null || tb > ta)) out[source] = b[source];
-  }
-  return out;
-}
 
 // Each window has its own store but they share localStorage: looking in one
 // window clears the badge in the other too.
 try {
   window.addEventListener("storage", (e) => {
-    if (e.key !== SEEN_UNTIL_KEY) return;
-    useErrorStore.setState((s) => ({ seenUntil: laterSeenUntil(s.seenUntil, parseSeenUntil(e.newValue)) }));
+    if (e.key !== SEEN_MARKS_KEY) return;
+    useErrorStore.setState((s) => ({ seen: mergeSeenMarks(s.seen, parseSeenMarks(e.newValue)) }));
   });
 } catch {
   // No window (tests) - nothing to sync.

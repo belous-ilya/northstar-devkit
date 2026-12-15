@@ -16,10 +16,11 @@ the fixes of 2026-12-05, which were merged but never released.
   already marked these, but still listed them and counted them on the
   badge. They now sit behind a "N known-harmless hidden - Show" line under
   their section, each with its note.
-- **The badge remembers what you have looked at**, across restarts and
-  between the widget and the Control Center. It used to forget at every
-  restart, and after a "Clear all", so the whole last 24 hours came back as
-  new.
+- **The badge remembers what you have looked at**, fault by fault, across
+  restarts and between the widget and the Control Center. It used to forget
+  at every restart, and after a "Clear all", so the whole last 24 hours
+  came back as new. A fault that happens again after you looked lights it
+  again.
 
 ### Fixed
 

@@ -121,7 +121,8 @@ function normalizeSource(value: unknown, fallback: ErrorSource): ErrorSource {
   return text === "system" || text === "app" ? text : fallback;
 }
 
-function normalizeTimestamp(value: unknown): string {
+/** The wire time as ISO 8601, or null when there is none that parses. */
+function normalizeTimestamp(value: unknown): string | null {
   if (typeof value === "number" && Number.isFinite(value)) {
     return new Date(value).toISOString();
   }
@@ -130,7 +131,7 @@ function normalizeTimestamp(value: unknown): string {
     const parsed = new Date(text).getTime();
     if (!Number.isNaN(parsed)) return new Date(parsed).toISOString();
   }
-  return new Date().toISOString();
+  return null;
 }
 
 /**
@@ -158,10 +159,14 @@ function normalizeEntry(raw: unknown, fallbackSource: ErrorSource): ErrorInput |
     meta[key] = value;
   }
 
+  // No usable time: show when it arrived, and say so (see ErrorEntry.timeIsArrival).
+  const timestamp = normalizeTimestamp(pick(obj, ["timestamp", "Timestamp", "timeCreated", "TimeCreated", "time", "Time"]));
+
   return {
     source: normalizeSource(pick(obj, ["source", "Source"]), fallbackSource),
     severity: normalizeSeverity(pick(obj, ["severity", "Severity", "level", "Level"])),
-    timestamp: normalizeTimestamp(pick(obj, ["timestamp", "Timestamp", "timeCreated", "TimeCreated", "time", "Time"])),
+    timestamp: timestamp ?? new Date().toISOString(),
+    ...(timestamp === null ? { timeIsArrival: true } : {}),
     title,
     detail,
     origin,
@@ -175,7 +180,9 @@ function ingestKey(entry: ErrorInput): string {
   if (recordId !== undefined && recordId !== null && recordId !== "") {
     return `${entry.source}|rid:${String(recordId)}`;
   }
-  return `${entry.source}|${entry.timestamp}|${entry.origin ?? ""}|${entry.title}`;
+  // An arrival time differs on every poll, so it cannot tell occurrences apart.
+  const when = entry.timeIsArrival ? "no-time" : entry.timestamp;
+  return `${entry.source}|${when}|${entry.origin ?? ""}|${entry.title}`;
 }
 
 // ---------------------------------------------------------------------------

@@ -46,7 +46,7 @@ export function toggleErrorCenter(): void {
  * so it's safe as a zustand selector.
  */
 export function useUnseenErrorCount(): number {
-  return useErrorStore((s) => countUnseen(s.entries, s.seenUntil));
+  return useErrorStore((s) => countUnseen(s.entries, s.seen));
 }
 
 /** Reactive count of everything currently held, both sections. */

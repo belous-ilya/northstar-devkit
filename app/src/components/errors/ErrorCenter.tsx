@@ -131,6 +131,11 @@ export function ErrorCenter({ feed, onClose }: ErrorCenterProps) {
 
   const systemRows = useMemo(() => shown.system.filter(filter), [shown.system, filter]);
   const appRows = useMemo(() => shown.app.filter(filter), [shown.app, filter]);
+  // The "N known-harmless" line counts only those the active filter would list.
+  const harmlessMatching = useMemo(() => {
+    const matching = (entry: ErrorEntry) => isKnownHarmless(entry) && filter(entry);
+    return { system: bySource.system.filter(matching).length, app: bySource.app.filter(matching).length };
+  }, [bySource, filter]);
 
   const filtersActive = severity !== "all" || query.trim() !== "";
   const total = entries.length;
@@ -317,9 +322,9 @@ export function ErrorCenter({ feed, onClose }: ErrorCenterProps) {
                 empty={
                   filtersActive && shown.system.length > 0
                     ? "No system errors match this filter."
-                    : `No system errors in the last ${feed.systemHours} hours.`
+                    : `No ${harmlessMatching.system > 0 && !showHarmless ? "other " : ""}system errors in the last ${feed.systemHours} hours.`
                 }
-                hiddenCount={harmless.system}
+                hiddenCount={harmlessMatching.system}
                 showHidden={showHarmless}
                 onToggleHidden={() => setShowHarmless((v) => !v)}
                 rows={systemRows}
@@ -346,9 +351,9 @@ export function ErrorCenter({ feed, onClose }: ErrorCenterProps) {
                 empty={
                   filtersActive && shown.app.length > 0
                     ? "No DevKit errors match this filter."
-                    : "No DevKit errors recorded."
+                    : `No ${harmlessMatching.app > 0 && !showHarmless ? "other " : ""}DevKit errors recorded.`
                 }
-                hiddenCount={harmless.app}
+                hiddenCount={harmlessMatching.app}
                 showHidden={showHarmless}
                 onToggleHidden={() => setShowHarmless((v) => !v)}
                 rows={appRows}
@@ -379,7 +384,7 @@ interface SectionProps {
   onRetry: () => void;
   loading: boolean;
   empty: string;
-  /** Known-harmless entries in this section, listed only while showHidden. */
+  /** Known-harmless entries in this section that the active filter would list; listed only while showHidden. */
   hiddenCount: number;
   showHidden: boolean;
   onToggleHidden: () => void;
