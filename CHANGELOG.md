@@ -2,6 +2,45 @@
 
 All notable changes to Northstar DevKit are documented here.
 
+## [4.11.0] - 2026-12-15
+
+The Error Center stops raising false alarms at every boot. It also ships
+the fixes of 2026-12-05, which were merged but never released.
+
+### Changed
+
+- **Known-harmless Windows events are hidden by default and never light
+  the badge.** Every boot logs the same harmless batch: the firewall's
+  "Config Read Failed" for setting 18, BitLocker's "unexpected error ...
+  during restart", and a service "crashing" as Windows shut down. DevKit
+  already marked these, but still listed them and counted them on the
+  badge. They now sit behind a "N known-harmless hidden - Show" line under
+  their section, each with its note.
+- **The badge remembers what you have looked at**, across restarts and
+  between the widget and the Control Center. It used to forget at every
+  restart, and after a "Clear all", so the whole last 24 hours came back as
+  new.
+
+### Fixed
+
+- **A service crash logged while Windows was shutting down is recognized
+  by its time.** OpenSSH's server logs "terminated unexpectedly" at every
+  shutdown (upstream bug PowerShell/Win32-OpenSSH#2171), and explorer's
+  DCOM 10010 does the same kind of thing. A service crash or failed start
+  (7031, 7034, 7000) or a DCOM timeout (10010, 10005) is now marked
+  harmless only when it falls between a shutdown request and the OS
+  stopping. The same event at any other time is a real crash and stays an
+  error, for any service.
+- **The firewall's boot-time "Config Read Failed" (setting 18, Access is
+  denied) is marked harmless**, and only for that setting.
+- **"starting lane ... for its first request" no longer shows as a DevKit
+  warning.** The sidecar now marks each of its own diagnostics as routine
+  or as a fault where it writes them, and a test fails when one is
+  unmarked.
+- **A repeated event shows its latest time.** Within one refresh, the
+  oldest occurrence used to win, so a boot event logged minutes ago read
+  "6h ago".
+
 ## [4.10.0] - 2026-11-21
 
 ### Added
