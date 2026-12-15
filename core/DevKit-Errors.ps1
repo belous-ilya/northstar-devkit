@@ -473,19 +473,34 @@ function Get-DevKitSystemErrors {
 # `warn!(target: "devkit_sidecar_stderr", ...)`, so the PowerShell side's
 # routine boot diagnostics ("lanes started", "[work] ready after 338ms")
 # arrive as WARN too. Surfacing those as warnings would bury real faults
-# under a dozen rows of startup noise on every launch, so a small allowlist
-# of known-benign sidecar diagnostics is dropped - see
-# Test-DevKitBenignSidecarLine, which is deliberately an exact-prefix
-# allowlist rather than a heuristic.
+# under a dozen rows of startup noise on every launch, so they are dropped -
+# see Test-DevKitBenignSidecarLine.
+#
+# The sidecar DECLARES which lines are routine: Write-DevKitRpcDiag -Level
+# Info (core/Invoke-DevKitRpc.ps1) writes "[devkit-rpc] info: ...", and the
+# lanes' own boot and shutdown-race lines write "[devkit-rpc][<lane>] info:
+# ...". The level is chosen where the line is written, by the code that
+# knows what it means, and tests/Unit/SidecarDiagLevels.Tests.ps1 makes
+# every call choose one. Anything unmarked stays a warning.
 
 # 'LEVEL target: message' - target allows Rust module paths (devkit_lib::commands).
 # Anything after the target's colon (including a tracing span prefix like
 # `span{field=1}:`) stays in the message.
 $script:DevKitLogLinePattern = '^(?<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\s+(?<level>TRACE|DEBUG|INFO|WARN|ERROR)\s+(?<target>[A-Za-z0-9_.:\-]+):\s?(?<message>.*)$'
 
-# Sidecar stderr lines that are normal lifecycle chatter, not faults. Matched
-# against the message only when the target is devkit_sidecar_stderr.
+# A sidecar line marked routine by the code that wrote it - see above.
+$script:DevKitSidecarInfoPattern = '^\[devkit-rpc\](?:\[[a-z]+\])? info: '
+
+# LEGACY: the same lifecycle chatter as v4.10.0 and earlier wrote it, before
+# the sidecar marked its levels. This list is what the marker replaced:
+# v4.10.0 added "starting lane ..." to the sidecar without adding it here,
+# so every session showed it as a DevKit warning. It stays because the
+# Error Center reads up to five days of older log files, and an upgrade
+# must not bring those lines back. Do not add to it - mark the new line
+# -Level Info instead. Matched against the message only when the target is
+# devkit_sidecar_stderr.
 $script:DevKitBenignSidecarPatterns = @(
+    '^\[devkit-rpc\] starting lane ''[a-z]+'' for its first request\b'
     '^\[devkit-rpc\] booting\b'
     '^\[devkit-rpc\] lanes started\b'
     '^\[devkit-rpc\] entering read loop\b'
@@ -544,13 +559,15 @@ function Test-DevKitBenignSidecarLine {
     <#
     .SYNOPSIS
         $true for a sidecar stderr line that is routine lifecycle chatter
-        rather than a fault. Exact-prefix allowlist only - anything the
-        allowlist does not recognize is treated as a real diagnostic.
+        rather than a fault: one the sidecar marked "info:", or one on the
+        legacy exact-prefix list. Anything else is treated as a real
+        diagnostic.
     #>
     param([AllowNull()][AllowEmptyString()][string]$Message)
 
     if ([string]::IsNullOrWhiteSpace($Message)) { return $false }
     $text = $Message.Trim()
+    if ($text -cmatch $script:DevKitSidecarInfoPattern) { return $true }
     foreach ($pattern in $script:DevKitBenignSidecarPatterns) {
         if ($text -match $pattern) { return $true }
     }

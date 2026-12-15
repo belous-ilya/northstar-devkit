@@ -166,6 +166,27 @@ Describe "Test-DevKitBenignSidecarLine" {
         Test-DevKitBenignSidecarLine -Message '[devkit-rpc] lane ''work'' died unexpectedly; exiting non-zero so the host respawns a healthy sidecar' | Should -BeFalse
     }
 
+    It "recognizes any line the sidecar marked info, from the main thread or a lane" {
+        Test-DevKitBenignSidecarLine -Message '[devkit-rpc] info: starting lane ''tool'' for its first request (tool.run)' | Should -BeTrue
+        Test-DevKitBenignSidecarLine -Message '[devkit-rpc][errors] info: ready after 210.4ms' | Should -BeTrue
+        # Not on the legacy list at all: the marker alone is enough.
+        Test-DevKitBenignSidecarLine -Message '[devkit-rpc] info: some lifecycle line added next year' | Should -BeTrue
+    }
+
+    It "does not take the marker from anywhere but right after the prefix" {
+        Test-DevKitBenignSidecarLine -Message '[devkit-rpc] lane ''work'' died unexpectedly; info: exiting' | Should -BeFalse
+        Test-DevKitBenignSidecarLine -Message 'info: [devkit-rpc] lane died' | Should -BeFalse
+        Test-DevKitBenignSidecarLine -Message '[devkit-rpc] INFO: lane died' | Should -BeFalse
+        Test-DevKitBenignSidecarLine -Message '[devkit-rpc] information: lane died' | Should -BeFalse
+    }
+
+    It "recognizes v4.10.0's unmarked lazy-lane line, so its log files stay quiet after an upgrade" {
+        Test-DevKitBenignSidecarLine -Message '[devkit-rpc] starting lane ''tool'' for its first request (tool.run)' | Should -BeTrue
+        Test-DevKitBenignSidecarLine -Message '[devkit-rpc] starting lane ''errors'' for its first request (errors.system)' | Should -BeTrue
+        # Its failure twin is still a fault.
+        Test-DevKitBenignSidecarLine -Message '[devkit-rpc] lane ''tool'' could not be started (boom); exiting non-zero so the host respawns a healthy sidecar' | Should -BeFalse
+    }
+
     It "is false for empty input" {
         Test-DevKitBenignSidecarLine -Message '' | Should -BeFalse
         Test-DevKitBenignSidecarLine -Message $null | Should -BeFalse

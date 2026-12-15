@@ -97,9 +97,27 @@ function Write-DevKitRpcDiag {
         tracing output, which now goes to a real log file
         (%LOCALAPPDATA%\NorthstarDevKit\logs\devkit.log) - this is the
         PowerShell-side half of that trail, cheap enough to always run.
+
+        EVERY CALL PASSES -Level, and tests/Unit/SidecarDiagLevels.Tests.ps1
+        fails the build when one does not. The host logs all of stderr at
+        WARN, so the level is the only thing telling the Error Center
+        (core/DevKit-Errors.ps1) routine lifecycle chatter from a fault.
+        It used to keep its own list of harmless lines instead; v4.10.0 added
+        "starting lane ..." here without adding it there, and every session
+        showed it as a DevKit warning.
+    .PARAMETER Level
+        Info - routine lifecycle chatter. Written as "[devkit-rpc] info: ...",
+               which the Error Center never shows.
+        Warn - something went wrong and the user should see it. The default,
+               so a line nobody classified errs on the side of being seen.
     #>
-    param([string]$Message)
-    [Console]::Error.WriteLine("[devkit-rpc] $Message")
+    param(
+        [string]$Message,
+        [ValidateSet('Info', 'Warn')][string]$Level = 'Warn'
+    )
+    $marker = ''
+    if ($Level -eq 'Info') { $marker = 'info: ' }
+    [Console]::Error.WriteLine("[devkit-rpc] $marker$Message")
 }
 
 # ==================== SHARED QUEUES ====================
@@ -317,7 +335,9 @@ function Start-DevKitRpcLane {
             }
             return
         }
-        [Console]::Error.WriteLine("[devkit-rpc][$LaneName] ready after $($sw.Elapsed.TotalMilliseconds)ms")
+        # "info: " - the level marker Write-DevKitRpcDiag writes, which lives
+        # on the main thread, not in this runspace.
+        [Console]::Error.WriteLine("[devkit-rpc][$LaneName] info: ready after $($sw.Elapsed.TotalMilliseconds)ms")
 
         # Per-lane event emitter: lets a long-running method (e.g. a tool
         # run streaming stdout) push unsolicited "event" lines onto the same
@@ -373,7 +393,7 @@ function Start-DevKitRpcLane {
             # shutdown) would otherwise throw on the completed collection
             # and kill this lane thread silently mid-drain.
             try { $OutQueue.Add($line) } catch {
-                [Console]::Error.WriteLine("[devkit-rpc][$LaneName] response for request $($request.id) dropped - output queue already closed (shutdown race)")
+                [Console]::Error.WriteLine("[devkit-rpc][$LaneName] info: response for request $($request.id) dropped - output queue already closed (shutdown race)")
             }
         }
     })
@@ -489,7 +509,7 @@ function Request-DevKitToolLaneSlot {
 
 # ==================== BOOT ====================
 
-Write-DevKitRpcDiag "booting - repo root: $script:RepoRoot"
+Write-DevKitRpcDiag -Level Info "booting - repo root: $script:RepoRoot"
 
 $writer = Start-DevKitRpcWriter
 
@@ -509,7 +529,7 @@ $script:BootLanes = @('metrics', 'work')
 $lanes = @{}
 foreach ($laneName in $script:BootLanes) { $lanes[$laneName] = Start-DevKitRpcLane -LaneName $laneName }
 
-Write-DevKitRpcDiag "lanes started ($($script:BootLanes -join ', ')), entering read loop"
+Write-DevKitRpcDiag -Level Info "lanes started ($($script:BootLanes -join ', ')), entering read loop"
 
 # ==================== MAIN READ LOOP ====================
 
@@ -569,12 +589,14 @@ try {
         # whole GitHub panel. HANDLE_FLAG_INHERIT = 0x1.
         $null = [DevKitStd.Native]::SetHandleInformation($nulHandle, [uint32]1, [uint32]1)
         $null = [DevKitStd.Native]::SetStdHandle(-10, $nulHandle)   # -10 = STD_INPUT_HANDLE
-        Write-DevKitRpcDiag "child stdin detached (STD_INPUT_HANDLE -> inheritable NUL)"
+        Write-DevKitRpcDiag -Level Info "child stdin detached (STD_INPUT_HANDLE -> inheritable NUL)"
     } else {
-        Write-DevKitRpcDiag "WARNING: could not open NUL; child spawns may be slow"
+        # Info, not Warn: the sidecar keeps the old slow-but-correct spawn
+        # path, and these were always kept out of the Error Center.
+        Write-DevKitRpcDiag -Level Info "could not open NUL; child spawns may be slow"
     }
 } catch {
-    Write-DevKitRpcDiag "WARNING: stdin detach failed ($($_.Exception.Message)); child spawns may be slow"
+    Write-DevKitRpcDiag -Level Info "stdin detach failed ($($_.Exception.Message)); child spawns may be slow"
 }
 
 $shuttingDown = $false
@@ -612,7 +634,7 @@ while (-not $shuttingDown) {
             # call then times out after 60s with nothing in the log, and
             # the lane checks below all still pass.
             if ($writer.Handle.IsCompleted) {
-                Write-DevKitRpcDiag "writer runspace died unexpectedly; exiting non-zero so the host respawns a healthy sidecar"
+                Write-DevKitRpcDiag -Level Warn "writer runspace died unexpectedly; exiting non-zero so the host respawns a healthy sidecar"
                 exit 1
             }
             foreach ($lane in $lanes.Values) {
@@ -623,20 +645,20 @@ while (-not $shuttingDown) {
                     # routed here, answering them with a synthetic error from
                     # this thread) reimplements lane machinery on the wrong
                     # side of the process boundary.
-                    Write-DevKitRpcDiag "lane '$($lane.Name)' died unexpectedly; exiting non-zero so the host respawns a healthy sidecar"
+                    Write-DevKitRpcDiag -Level Warn "lane '$($lane.Name)' died unexpectedly; exiting non-zero so the host respawns a healthy sidecar"
                     exit 1
                 }
             }
         }
     }
     if ($readTask.IsFaulted -or $readTask.IsCanceled) {
-        Write-DevKitRpcDiag "stdin read failed, shutting down"
+        Write-DevKitRpcDiag -Level Warn "stdin read failed, shutting down"
         break
     }
     $rawLine = $readTask.Result
     if ($null -eq $rawLine) {
         # EOF on stdin (parent process closed the pipe / died) - exit clean.
-        Write-DevKitRpcDiag "stdin EOF, shutting down"
+        Write-DevKitRpcDiag -Level Info "stdin EOF, shutting down"
         break
     }
     if ([string]::IsNullOrWhiteSpace($rawLine)) { continue }
@@ -649,12 +671,12 @@ while (-not $shuttingDown) {
         # then store "11/21/2026 10:00:00" in place of what was typed.
         $request = $rawLine | ConvertFrom-Json @script:RequestJsonArgs -ErrorAction Stop
     } catch {
-        Write-DevKitRpcDiag "malformed request line, ignored: $rawLine"
+        Write-DevKitRpcDiag -Level Info "malformed request line, ignored: $rawLine"
         continue
     }
 
     if (-not $request.id -or -not $request.method) {
-        Write-DevKitRpcDiag "request missing id/method, ignored: $rawLine"
+        Write-DevKitRpcDiag -Level Warn "request missing id/method, ignored: $rawLine"
         continue
     }
 
@@ -714,7 +736,7 @@ while (-not $shuttingDown) {
                 # at once.
                 $script:LaneQueues[$lane].Add($request)
                 if (-not $lanes.ContainsKey($lane)) {
-                    Write-DevKitRpcDiag "starting lane '$lane' for its first request ($($request.method))"
+                    Write-DevKitRpcDiag -Level Info "starting lane '$lane' for its first request ($($request.method))"
                     try {
                         $lanes[$lane] = Start-DevKitRpcLane -LaneName $lane
                     } catch {
@@ -722,7 +744,7 @@ while (-not $shuttingDown) {
                         # answer as a lane that died: leave, so the host
                         # starts a sidecar that works and fails the call now
                         # instead of at its timeout.
-                        Write-DevKitRpcDiag "lane '$lane' could not be started ($($_.Exception.Message)); exiting non-zero so the host respawns a healthy sidecar"
+                        Write-DevKitRpcDiag -Level Warn "lane '$lane' could not be started ($($_.Exception.Message)); exiting non-zero so the host respawns a healthy sidecar"
                         exit 1
                     }
                 }
@@ -753,13 +775,13 @@ if ($script:RunRegistry.Count -gt 0) {
     try {
         . $script:MethodsScriptPath
         $stoppedRuns = Stop-DevKitAllToolRuns -Registry $script:RunRegistry
-        Write-DevKitRpcDiag "stopped $stoppedRuns tool run(s) still in flight at shutdown"
+        Write-DevKitRpcDiag -Level Warn "stopped $stoppedRuns tool run(s) still in flight at shutdown"
     } catch {
-        Write-DevKitRpcDiag "could not stop in-flight tool runs at shutdown: $($_.Exception.Message)"
+        Write-DevKitRpcDiag -Level Warn "could not stop in-flight tool runs at shutdown: $($_.Exception.Message)"
     }
 }
 
-Write-DevKitRpcDiag "draining lanes"
+Write-DevKitRpcDiag -Level Info "draining lanes"
 # Every queue, including those of lanes that were never started: nothing
 # reads them, but a queue left open is a queue something could still add to.
 foreach ($queue in $script:LaneQueues.Values) { $queue.CompleteAdding() }
@@ -788,5 +810,5 @@ foreach ($lane in $lanes.Values) {
 }
 try { $writer.PS.Dispose() } catch {}
 try { $writer.Runspace.Close() } catch {}
-Write-DevKitRpcDiag "shutdown complete"
+Write-DevKitRpcDiag -Level Info "shutdown complete"
 exit 0

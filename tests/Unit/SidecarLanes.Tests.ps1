@@ -88,8 +88,8 @@ Describe "the sidecar's lanes" {
 
     It "starts only the metrics and work lanes at boot" {
         $script:Log | Where-Object { $_ -match 'lanes started \(metrics, work\)' } | Should -Not -BeNullOrEmpty
-        $script:Log | Where-Object { $_ -match '\[metrics\] ready after' } | Should -Not -BeNullOrEmpty
-        $script:Log | Where-Object { $_ -match '\[work\] ready after' } | Should -Not -BeNullOrEmpty
+        $script:Log | Where-Object { $_ -match '\[metrics\] info: ready after' } | Should -Not -BeNullOrEmpty
+        $script:Log | Where-Object { $_ -match '\[work\] info: ready after' } | Should -Not -BeNullOrEmpty
     }
 
     It "answers a request for a lane that exists from boot" {
@@ -101,7 +101,7 @@ Describe "the sidecar's lanes" {
         $script:FirstErrors | Should -Not -BeNullOrEmpty -Because 'a request queued before its lane was running must still be answered'
         $script:FirstErrors.ok | Should -BeTrue
         $script:Log | Where-Object { $_ -match "starting lane 'errors' for its first request \(errors\.app\)" } | Should -Not -BeNullOrEmpty
-        $script:Log | Where-Object { $_ -match '\[errors\] ready after' } | Should -Not -BeNullOrEmpty
+        $script:Log | Where-Object { $_ -match '\[errors\] info: ready after' } | Should -Not -BeNullOrEmpty
     }
 
     It "starts that lane once, not once per request" {
@@ -120,12 +120,29 @@ Describe "the sidecar's lanes" {
     It "never starts a lane nothing asked for" {
         foreach ($lane in 'slow', 'mcp', 'tool') {
             $script:Log | Where-Object { $_ -match "starting lane '$lane'" } | Should -BeNullOrEmpty
-            $script:Log | Where-Object { $_ -match "\[$lane\] ready after" } | Should -BeNullOrEmpty
+            $script:Log | Where-Object { $_ -match "\[$lane\] info: ready after" } | Should -BeNullOrEmpty
         }
     }
 
     It "shuts down cleanly with lanes that were never started" {
         $script:ExitCode | Should -Be 0
         $script:Log | Where-Object { $_ -match 'shutdown complete' } | Should -Not -BeNullOrEmpty
+    }
+
+    It "writes nothing in a healthy session that the Error Center would show" {
+        # The host logs every stderr line as "<ts>  WARN devkit_sidecar_stderr:
+        # <line>" (crates/devkit-host/src/host.rs). Feed this session's lines
+        # through the Error Center's own parser the same way: a healthy boot,
+        # lazy lane starts and a clean shutdown must produce no entry at all.
+        # v4.10.0's "starting lane ..." would have failed exactly here.
+        $global:DevKitErrorsLoaded = $false
+        . (Join-Path $script:RepoRoot 'core\DevKit-Errors.ps1')
+        $lines = @($script:Log | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        $lines.Count | Should -BeGreaterThan 5 -Because 'the session must have written its lifecycle lines, or this check proves nothing'
+        $logText = ($lines | ForEach-Object { "2026-12-15T16:22:00.000000Z  WARN devkit_sidecar_stderr: $_" }) -join "`n"
+
+        $entries = @(ConvertFrom-DevKitAppLogText -Text $logText)
+
+        $entries | ForEach-Object { $_.title } | Should -BeNullOrEmpty
     }
 }
