@@ -119,8 +119,8 @@ export function isKnownHarmless(entry: Pick<ErrorEntry, "meta">): boolean {
  * When the entry's fault last HAPPENED, or null when its timestamp says
  * nothing about that: a collector-failure row is re-stamped "now" on every
  * poll, and a wire entry without a usable time gets the time it arrived.
- * For those, having looked at the fault once is what counts - comparing
- * their times would re-light the badge on every poll.
+ * For those, having looked at the fault recently is what counts - comparing
+ * their times would re-light the badge on every poll (see SEEN_WITHOUT_TIME_MS).
  */
 function occurrenceTime(entry: Pick<ErrorEntry, "timestamp" | "meta" | "timeIsArrival">): number | null {
   if (entry.timeIsArrival === true || entry.meta?.collectorFailure === true) return null;
@@ -137,16 +137,26 @@ function occurrenceTime(entry: Pick<ErrorEntry, "timestamp" | "meta" | "timeIsAr
 export function isSeen(
   entry: Pick<ErrorEntry, "dedupeKey" | "timestamp" | "meta" | "timeIsArrival">,
   seen: SeenMarks,
+  now: number = Date.now(),
 ): boolean {
   const mark = seen[entry.dedupeKey];
   if (mark === undefined) return false;
   const t = occurrenceTime(entry);
-  return t === null || t <= mark;
+  if (t === null) return now - mark < SEEN_WITHOUT_TIME_MS;
+  return t <= mark;
 }
 
+/**
+ * How long looking at a fault with no occurrence time keeps it seen. Its
+ * time cannot say whether it happened again, so a failure that persists, or
+ * comes back next week under the same title, lights the badge again once
+ * this has passed since it was last looked at - at most once a day.
+ */
+const SEEN_WITHOUT_TIME_MS = 24 * 60 * 60 * 1000;
+
 /** The badge number: entries that are neither known-harmless nor already seen. */
-export function countUnseen(entries: ErrorEntry[], seen: SeenMarks): number {
-  return entries.reduce((n, e) => (isKnownHarmless(e) || isSeen(e, seen) ? n : n + 1), 0);
+export function countUnseen(entries: ErrorEntry[], seen: SeenMarks, now: number = Date.now()): number {
+  return entries.reduce((n, e) => (isKnownHarmless(e) || isSeen(e, seen, now) ? n : n + 1), 0);
 }
 
 /** Faults remembered as seen, at most - the oldest marks go first. */

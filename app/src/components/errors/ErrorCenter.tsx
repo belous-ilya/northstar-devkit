@@ -321,7 +321,7 @@ export function ErrorCenter({ feed, onClose }: ErrorCenterProps) {
                 loading={feed.systemLoading && bySource.system.length === 0}
                 empty={
                   filtersActive && shown.system.length > 0
-                    ? "No system errors match this filter."
+                    ? `No ${harmlessMatching.system > 0 && !showHarmless ? "other " : ""}system errors match this filter.`
                     : `No ${harmlessMatching.system > 0 && !showHarmless ? "other " : ""}system errors in the last ${feed.systemHours} hours.`
                 }
                 hiddenCount={harmlessMatching.system}
@@ -350,7 +350,7 @@ export function ErrorCenter({ feed, onClose }: ErrorCenterProps) {
                 loading={feed.appLoading && bySource.app.length === 0}
                 empty={
                   filtersActive && shown.app.length > 0
-                    ? "No DevKit errors match this filter."
+                    ? `No ${harmlessMatching.app > 0 && !showHarmless ? "other " : ""}DevKit errors match this filter.`
                     : `No ${harmlessMatching.app > 0 && !showHarmless ? "other " : ""}DevKit errors recorded.`
                 }
                 hiddenCount={harmlessMatching.app}

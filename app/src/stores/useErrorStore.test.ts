@@ -72,14 +72,23 @@ describe("isSeen / countUnseen", () => {
     expect(countUnseen([entry(), entry({ id: "e-2", dedupeKey: "k2" })], {})).toBe(2);
   });
 
-  it("goes by having looked at the fault when its time is not when it happened", () => {
+  it("goes by having looked at the fault recently when its time is not when it happened", () => {
     // Re-stamped "now" on every poll, or stamped on arrival: comparing times
     // would re-light the badge every poll.
     const later = "2026-12-15T23:59:00.000Z";
-    expect(isSeen(entry({ timestamp: later, meta: { collectorFailure: true } }), seen)).toBe(true);
-    expect(isSeen(entry({ timestamp: later, timeIsArrival: true }), seen)).toBe(true);
-    expect(isSeen(entry({ timestamp: "not a date" }), seen)).toBe(true);
-    expect(isSeen(entry({ timestamp: later, timeIsArrival: true }), {})).toBe(false);
+    const hourAfter = seen.k + 60 * 60 * 1000;
+    expect(isSeen(entry({ timestamp: later, meta: { collectorFailure: true } }), seen, hourAfter)).toBe(true);
+    expect(isSeen(entry({ timestamp: later, timeIsArrival: true }), seen, hourAfter)).toBe(true);
+    expect(isSeen(entry({ timestamp: "not a date" }), seen, hourAfter)).toBe(true);
+    expect(isSeen(entry({ timestamp: later, timeIsArrival: true }), {}, hourAfter)).toBe(false);
+  });
+
+  it("lets a fault with no occurrence time light the badge again a day after it was looked at", () => {
+    // A collector failure that persists, or comes back next week under the
+    // same title, must not stay silent for good.
+    const dayAfter = seen.k + 24 * 60 * 60 * 1000;
+    expect(isSeen(entry({ meta: { collectorFailure: true } }), seen, dayAfter)).toBe(false);
+    expect(countUnseen([entry({ meta: { collectorFailure: true } })], seen, dayAfter)).toBe(1);
   });
 });
 
