@@ -11,9 +11,11 @@
                            events" is a NORMAL outcome, detected by the error
                            record's identity so non-English Windows stays
                            quiet.
-                           Confirmed transient host-OS events are DEMOTED
-                           to warning with a "what to do" note, never
-                           dropped - see KNOWN-TRANSIENT SYSTEM EVENTS.
+                           Confirmed transient host-OS events, and service
+                           and COM faults logged while Windows was shutting
+                           down, are DEMOTED to warning with a "what to do"
+                           note, never dropped - see KNOWN-TRANSIENT SYSTEM
+                           EVENTS and SHUTDOWN-TIME EVENTS.
       - errors.app         DevKit's OWN failures, parsed out of the rolling
                            tracing log under
                            %LOCALAPPDATA%\NorthstarDevKit\logs\devkit.log*.
@@ -214,12 +216,16 @@ function Get-DevKitEventSeverity {
 # transient and self-resolving.
 #
 # A key may carry a third part, the event's first insertion string, for an
-# id that one provider logs about many subjects: Service Control Manager's
-# 7031 covers every service, and only one service's 7031 is known noise.
-# For SCM events that string is the service's display name, matched exactly
-# as the event records it. Windows' own services have localized display
+# id that one provider logs about many subjects: the firewall's 2042 covers
+# every setting, and only setting 18's is known noise. For Service Control
+# Manager events that string is the service's display name, matched exactly
+# as the event records it; Windows' own services have localized display
 # names, so a three-part key on a service name is only reliable for a
-# third-party service. For the firewall's 2042 it is the setting number.
+# third-party service.
+#
+# Events that are noise only because Windows was shutting down (a service
+# "crashing" as it is stopped) are NOT keyed here by name - see
+# SHUTDOWN-TIME EVENTS below, which decides by when they happened.
 
 $script:DevKitKnownTransientEvents = @{
     # Installation Failure - e.g. 0x80073D02 (ERROR_PACKAGES_IN_USE): the
@@ -247,14 +253,6 @@ $script:DevKitKnownTransientEvents = @{
     # Keyed on the setting number (the first insertion string), so a 2042
     # about any other setting stays an error.
     'Windows Firewall With Advanced Security|2042|18' = 'The Windows Firewall service could not read one of its settings (setting 18) while starting. With "Access is denied", twice at each boot, this is stock Windows 11 behaviour: the firewall still starts and enforces its rules, and there is nothing to fix. Only act if the error is not "Access is denied", or it appears outside a boot: run "Get-NetFirewallProfile" and confirm every profile shows Enabled True.'
-    # Win32-OpenSSH's sshd exits without reporting SERVICE_STOPPED when
-    # Windows shuts down, so SCM logs it as a crash at every shutdown: once
-    # when the recovery action waits longer than the shutdown takes, two or
-    # three times with the installer's restart-after-0-ms default. Upstream
-    # bug PowerShell/Win32-OpenSSH#2171 (open since 2023-10). Confirmed
-    # 2026-12-05 with OpenSSH 10.4p1: one PC logged it at each of its 9
-    # shutdowns since install and at no other time; a second PC logs it too.
-    'Service Control Manager|7031|OpenSSH SSH Server' = 'The OpenSSH server does not tell Windows it has stopped when the PC shuts down or restarts, so Windows logs it as a crash at every restart (upstream bug PowerShell/Win32-OpenSSH#2171). Expected after every restart. It is a real crash only if it appears with no restart just before it: then read the "OpenSSH/Operational" event log and confirm "Get-Service sshd" shows Running.'
 }
 
 function Get-DevKitKnownTransientEventNote {
@@ -297,6 +295,165 @@ function Get-DevKitKnownTransientEventNote {
     return $null
 }
 
+# ==================== SHUTDOWN-TIME EVENTS ====================
+#
+# Some faults exist only because Windows was shutting down. A service that
+# exits without telling the Service Control Manager it has stopped is logged
+# as "terminated unexpectedly" (7031; 7034 is the same event for a service
+# with no recovery action), SCM's recovery restart of it then fails because
+# a shutdown is in progress (7000), and a COM server that is already exiting
+# misses its registration deadline (DCOM 10010) or cannot be started at all
+# (DCOM 10005 with error 1115, ERROR_SHUTDOWN_IN_PROGRESS). Win32-OpenSSH's
+# sshd does the first at every shutdown (upstream bug
+# PowerShell/Win32-OpenSSH#2171, open since 2023-10).
+#
+# Measured on one PC on 2026-12-15, over 14 days and 33 shutdowns: all 42 of
+# sshd's 7031s, both of its 7000s and all 12 DCOM 10010/10005s fell between
+# a shutdown request and the OS stopping. Not one fell at any other time.
+#
+# So these are classified by WHEN they happened, not by which service: an
+# event whose (provider, id) is listed here AND that falls inside a shutdown
+# window is shutdown noise, and the very same event at any other time is a
+# real crash and stays an error. That covers any service with sshd's bug
+# without an entry per service, and unlike the per-service key it replaces
+# (committed 2026-12-05, never released) it does not hide a real sshd crash.
+#
+# A window opens at User32 1074 (a process asked Windows to shut down or
+# restart) and closes at the next Kernel-General 13 (the OS stopped). It
+# opens a few seconds early, because a sign-out or power-button shutdown
+# logs its 1074 only once the session has begun closing (explorer's DCOM
+# 10010 was seen 1s before its 1074), and it is capped, so a shutdown that
+# was cancelled (`shutdown /a`) cannot hold a window open.
+
+$script:DevKitShutdownTimeEvents = @{
+    'Service Control Manager|7031' = $true
+    'Service Control Manager|7034' = $true
+    'Service Control Manager|7000' = $true
+    'DistributedCOM|10010'         = $true
+    'DistributedCOM|10005'         = $true
+}
+$script:DevKitShutdownWindowLeadSeconds = 10
+$script:DevKitShutdownWindowMaxMinutes = 30
+
+function ConvertTo-DevKitUtcTime {
+    <#
+    .SYNOPSIS
+        A DateTime or DateTimeOffset as a UTC DateTime, or $null. An
+        unspecified-kind DateTime is read as local, as Get-WinEvent's are.
+    #>
+    param($Value)
+
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [DateTimeOffset]) { return ([DateTimeOffset]$Value).UtcDateTime }
+    if ($Value -is [DateTime]) { return ([DateTime]$Value).ToUniversalTime() }
+    return $null
+}
+
+function Get-DevKitShutdownWindows {
+    <#
+    .SYNOPSIS
+        Turns shutdown-marker events into time windows, one per shutdown
+        request: from its User32 1074 to the next Kernel-General 13.
+    .DESCRIPTION
+        Takes anything with the EventLogRecord surface (ProviderName / Id /
+        TimeCreated / Properties), so tests can feed plain objects. Records
+        that are neither marker, or that cannot be read, are skipped.
+    .OUTPUTS
+        [pscustomobject] Start / End (UTC DateTime) / RequestedBy / Action,
+        oldest first.
+    #>
+    param([AllowNull()][object[]]$Markers)
+
+    $requests = [System.Collections.Generic.List[object]]::new()
+    $stops = [System.Collections.Generic.List[datetime]]::new()
+    foreach ($marker in @($Markers)) {
+        if ($null -eq $marker) { continue }
+        try {
+            $time = ConvertTo-DevKitUtcTime $marker.TimeCreated
+            if ($null -eq $time) { continue }
+            $provider = [string]$marker.ProviderName
+            $id = 0
+            if (-not [int]::TryParse([string]$marker.Id, [ref]$id)) { continue }
+
+            if ($provider -eq 'User32' -and $id -eq 1074) {
+                # 1074's insertion strings: process (computer), computer,
+                # reason, code, action ("restart" / "power off"), comment, user.
+                $properties = @($marker.Properties)
+                $by = ''
+                if ($properties.Count -gt 0 -and $null -ne $properties[0]) { $by = [string]$properties[0].Value }
+                # "C:\...\StartMenuExperienceHost.exe (STRIX)" -> the file name.
+                $by = (($by -replace '\s*\([^)]*\)\s*$', '') -split '[\\/]')[-1].Trim()
+                $action = ''
+                if ($properties.Count -gt 4 -and $null -ne $properties[4]) { $action = ([string]$properties[4].Value).Trim() }
+                $requests.Add([pscustomobject]@{ Time = $time; RequestedBy = $by; Action = $action })
+            } elseif ($provider -eq 'Microsoft-Windows-Kernel-General' -and $id -eq 13) {
+                $stops.Add($time)
+            }
+        } catch { continue }
+    }
+
+    $sortedStops = @($stops | Sort-Object)
+    $windows = [System.Collections.Generic.List[object]]::new()
+    foreach ($request in @($requests | Sort-Object -Property Time)) {
+        $cap = $request.Time.AddMinutes($script:DevKitShutdownWindowMaxMinutes)
+        $end = $cap
+        foreach ($stop in $sortedStops) {
+            if ($stop -ge $request.Time) {
+                if ($stop -lt $cap) { $end = $stop }
+                break
+            }
+        }
+        $windows.Add([pscustomobject]@{
+                Start       = $request.Time
+                End         = $end
+                RequestedBy = $request.RequestedBy
+                Action      = $request.Action
+            })
+    }
+    return @($windows)
+}
+
+function Get-DevKitShutdownTimeNote {
+    <#
+    .SYNOPSIS
+        The annotation for a service or COM fault logged while Windows was
+        shutting down, or $null when the event is not one of those kinds or
+        did not happen inside a shutdown window.
+    .PARAMETER Windows
+        From Get-DevKitShutdownWindows. None means nothing is classified.
+    #>
+    param(
+        [AllowNull()][AllowEmptyString()][string]$Provider,
+        $EventId,
+        $TimeCreated,
+        [AllowNull()][object[]]$Windows
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Provider) -or $null -eq $EventId) { return $null }
+    $key = "$($Provider.Trim() -replace '^Microsoft-Windows-', '')|$EventId"
+    if (-not $script:DevKitShutdownTimeEvents.Contains($key)) { return $null }
+
+    $time = ConvertTo-DevKitUtcTime $TimeCreated
+    if ($null -eq $time) { return $null }
+
+    $match = $null
+    foreach ($window in @($Windows)) {
+        if ($null -eq $window) { continue }
+        if ($time -ge $window.Start.AddSeconds(-$script:DevKitShutdownWindowLeadSeconds) -and $time -le $window.End) {
+            $match = $window
+            break
+        }
+    }
+    if ($null -eq $match) { return $null }
+
+    $action = 'shut down'
+    if (-not [string]::IsNullOrWhiteSpace($match.Action)) { $action = $match.Action }
+    $by = ''
+    if (-not [string]::IsNullOrWhiteSpace($match.RequestedBy)) { $by = " by $($match.RequestedBy)" }
+    $at = $match.Start.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture)
+    return "Logged while Windows was shutting down: it was asked to $action at $at$by. A service or COM server that exits during a shutdown without telling Windows is recorded as a crash or a failed start, and this is that, not a crash. The same event at any other time is not marked and stays an error, because then it is a real crash."
+}
+
 function ConvertTo-DevKitSystemErrorEntry {
     <#
     .SYNOPSIS
@@ -310,8 +467,14 @@ function ConvertTo-DevKitSystemErrorEntry {
         A record whose Message is $null is normal, not an error: the
         provider's message DLL may be missing or unregistered. Those still
         get an entry, titled from the log/provider/id triple.
+    .PARAMETER ShutdownWindows
+        From Get-DevKitShutdownWindows. Without it no event is classified
+        as shutdown-time.
     #>
-    param([Parameter(Mandatory)]$EventRecord)
+    param(
+        [Parameter(Mandatory)]$EventRecord,
+        [AllowNull()][object[]]$ShutdownWindows
+    )
 
     $message = $null
     try { $message = [string]$EventRecord.Message } catch { $message = $null }
@@ -364,6 +527,9 @@ function ConvertTo-DevKitSystemErrorEntry {
     }
 
     $knownNote = Get-DevKitKnownTransientEventNote -Provider $provider -EventId $eventId -Subject $subject
+    if ($null -eq $knownNote) {
+        $knownNote = Get-DevKitShutdownTimeNote -Provider $provider -EventId $eventId -TimeCreated $timeCreated -Windows $ShutdownWindows
+    }
     if ($null -ne $knownNote) {
         # Demote, never drop - see the table's comment for why recurrence
         # must stay visible. The title is untouched (and stays one line);
@@ -445,9 +611,26 @@ function Get-DevKitSystemErrors {
 
     if ($events.Count -eq 0) { return @() }
 
+    # The shutdown markers SHUTDOWN-TIME EVENTS needs, from an hour further
+    # back than the errors, so an error early in the window still finds the
+    # request before it. Best effort: with no markers (none logged, or the
+    # query failed) nothing is classified as shutdown-time and every event
+    # keeps its own severity, which is the safe side to fail on.
+    $shutdownWindows = @()
+    try {
+        $markers = @(Get-WinEvent -FilterHashtable @{
+                LogName   = 'System'
+                Id        = 1074, 13
+                StartTime = (Get-Date).AddHours(-$Hours - 1)
+            } -ErrorAction Stop)
+        $shutdownWindows = @(Get-DevKitShutdownWindows -Markers $markers)
+    } catch {
+        $shutdownWindows = @()
+    }
+
     $entries = [System.Collections.Generic.List[object]]::new()
     foreach ($evt in $events) {
-        try { $entries.Add((ConvertTo-DevKitSystemErrorEntry -EventRecord $evt)) } catch { }
+        try { $entries.Add((ConvertTo-DevKitSystemErrorEntry -EventRecord $evt -ShutdownWindows $shutdownWindows)) } catch { }
     }
     # Get-WinEvent already returns newest-first; sort defensively anyway so
     # the contract holds regardless of provider ordering quirks.
