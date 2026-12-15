@@ -44,6 +44,20 @@ npx vite build
 `"version"` must be identical — a stale tauri.conf.json silently breaks the
 in-app updater.
 
+## An Error Center fix is done when it is installed (Ilya, 2026-12-15)
+
+A fix to what the Error Center shows (`core/DevKit-Errors.ps1`, the
+sidecar's stderr diagnostics, `app/src/stores/useErrorStore.ts`,
+`app/src/components/errors/`) is not done when it is merged. It is done
+when it is in a published release (a `vX.Y.Z` tag, see AGENTS.md
+"Settings, auto-update, installer, CI") and the installed app has it:
+`%LOCALAPPDATA%\DevKit\VERSION` is that release and every file in
+`%LOCALAPPDATA%\DevKit\core` is identical to `main`'s. Why: the fixes of
+2026-12-05 were merged and never released, so the installed v4.10.0 kept
+showing the very errors they fixed, and the next session started the
+investigation over. On STRIX, `Desktop\devkit issues\diagnose.ps1` checks
+both, read-only, and shows the event-log picture behind the Error Center.
+
 ## Contract danger zones (check BOTH sides on every audit)
 
 These are the boundaries where this repo actually breaks. Any change near one
