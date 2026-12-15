@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { useErrorStore } from "../../stores/useErrorStore";
+import { countUnseen, useErrorStore } from "../../stores/useErrorStore";
 
 /**
  * Open/closed state for the Error Center dialog, kept in a store rather than
@@ -41,11 +41,12 @@ export function toggleErrorCenter(): void {
 
 /**
  * Reactive count of entries the user hasn't looked at yet - for a badge on
- * whatever control opens the Error Center. Returns a number (not a derived
- * array), so it's safe as a zustand selector.
+ * whatever control opens the Error Center. Known-harmless Windows events
+ * never count (see isKnownHarmless). Returns a number (not a derived array),
+ * so it's safe as a zustand selector.
  */
 export function useUnseenErrorCount(): number {
-  return useErrorStore((s) => s.entries.reduce((n, e) => (s.seen.has(e.id) ? n : n + 1), 0));
+  return useErrorStore((s) => countUnseen(s.entries, s.seenUntil));
 }
 
 /** Reactive count of everything currently held, both sections. */

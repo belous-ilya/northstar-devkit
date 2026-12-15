@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion, type Transition } from "framer-motion";
 import clsx from "clsx";
-import { useErrorStore, type ErrorEntry, type ErrorSeverity } from "../../stores/useErrorStore";
+import { isKnownHarmless, useErrorStore, type ErrorEntry, type ErrorSeverity } from "../../stores/useErrorStore";
 import { useConfirmDestructive } from "../../hooks/useConfirmDestructive";
 import { claimEscape } from "../../lib/escapeKey";
 import { playSound } from "../../lib/sounds";
@@ -72,6 +72,8 @@ export function ErrorCenter({ feed, onClose }: ErrorCenterProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [clearingLogs, setClearingLogs] = useState(false);
+  // Known-harmless Windows events (see isKnownHarmless) are hidden until asked for.
+  const [showHarmless, setShowHarmless] = useState(false);
 
   // One Escape closes one thing (see lib/escapeKey.ts): not while one of
   // this list's own "Clear...?" confirms, or anything else above it, is up.
@@ -103,6 +105,19 @@ export function ErrorCenter({ feed, onClose }: ErrorCenterProps) {
     return { system, app };
   }, [entries]);
 
+  // What each section lists by default, and what it keeps behind its "Show" line.
+  const harmless = useMemo(
+    () => ({
+      system: bySource.system.filter(isKnownHarmless).length,
+      app: bySource.app.filter(isKnownHarmless).length,
+    }),
+    [bySource],
+  );
+  const shown = useMemo(() => {
+    const visible = (entry: ErrorEntry) => showHarmless || !isKnownHarmless(entry);
+    return { system: bySource.system.filter(visible), app: bySource.app.filter(visible) };
+  }, [bySource, showHarmless]);
+
   const filter = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return (entry: ErrorEntry) => {
@@ -114,11 +129,13 @@ export function ErrorCenter({ feed, onClose }: ErrorCenterProps) {
     };
   }, [query, severity]);
 
-  const systemRows = useMemo(() => bySource.system.filter(filter), [bySource.system, filter]);
-  const appRows = useMemo(() => bySource.app.filter(filter), [bySource.app, filter]);
+  const systemRows = useMemo(() => shown.system.filter(filter), [shown.system, filter]);
+  const appRows = useMemo(() => shown.app.filter(filter), [shown.app, filter]);
 
   const filtersActive = severity !== "all" || query.trim() !== "";
   const total = entries.length;
+  const harmlessTotal = harmless.system + harmless.app;
+  const realTotal = total - harmlessTotal;
 
   const overlayTransition: Transition = reducedMotion ? { duration: 0 } : { duration: 0.18, ease: [0.2, 0.8, 0.2, 1] };
   const panelTransition: Transition = reducedMotion
@@ -235,7 +252,10 @@ export function ErrorCenter({ feed, onClose }: ErrorCenterProps) {
               <div className="error-center__heading">
                 <span className="error-center__title">Error Center</span>
                 <span className="error-center__subtitle">
-                  {total === 0 ? "Nothing recorded" : `${total} ${total === 1 ? "entry" : "entries"}`}
+                  {total === 0
+                    ? "Nothing recorded"
+                    : `${realTotal} ${realTotal === 1 ? "entry" : "entries"}` +
+                      (harmlessTotal > 0 ? ` · ${harmlessTotal} known-harmless` : "")}
                 </span>
               </div>
               <Button size="sm" variant="subtle" loading={feed.refreshing} onClick={feed.refresh}>
@@ -285,7 +305,7 @@ export function ErrorCenter({ feed, onClose }: ErrorCenterProps) {
               <Section
                 title="System errors"
                 hint={`Windows Event Log · last ${feed.systemHours} hours`}
-                count={bySource.system.length}
+                count={bySource.system.length - harmless.system}
                 action={
                   <Button size="sm" variant="ghost" disabled={bySource.system.length === 0} onClick={clearSystemList}>
                     Clear list
@@ -295,10 +315,13 @@ export function ErrorCenter({ feed, onClose }: ErrorCenterProps) {
                 onRetry={feed.refresh}
                 loading={feed.systemLoading && bySource.system.length === 0}
                 empty={
-                  filtersActive && bySource.system.length > 0
+                  filtersActive && shown.system.length > 0
                     ? "No system errors match this filter."
                     : `No system errors in the last ${feed.systemHours} hours.`
                 }
+                hiddenCount={harmless.system}
+                showHidden={showHarmless}
+                onToggleHidden={() => setShowHarmless((v) => !v)}
                 rows={systemRows}
                 expandedId={expandedId}
                 onToggle={toggleRow}
@@ -308,7 +331,7 @@ export function ErrorCenter({ feed, onClose }: ErrorCenterProps) {
               <Section
                 title="DevKit errors"
                 hint="This app's own failures - sidecar, RPC, and UI"
-                count={bySource.app.length}
+                count={bySource.app.length - harmless.app}
                 compact
                 action={
                   // Never disabled on an empty list: the log FILE can still
@@ -321,10 +344,13 @@ export function ErrorCenter({ feed, onClose }: ErrorCenterProps) {
                 onRetry={feed.refresh}
                 loading={feed.appLoading && bySource.app.length === 0}
                 empty={
-                  filtersActive && bySource.app.length > 0
+                  filtersActive && shown.app.length > 0
                     ? "No DevKit errors match this filter."
                     : "No DevKit errors recorded."
                 }
+                hiddenCount={harmless.app}
+                showHidden={showHarmless}
+                onToggleHidden={() => setShowHarmless((v) => !v)}
                 rows={appRows}
                 expandedId={expandedId}
                 onToggle={toggleRow}
@@ -353,6 +379,10 @@ interface SectionProps {
   onRetry: () => void;
   loading: boolean;
   empty: string;
+  /** Known-harmless entries in this section, listed only while showHidden. */
+  hiddenCount: number;
+  showHidden: boolean;
+  onToggleHidden: () => void;
   rows: ErrorEntry[];
   expandedId: string | null;
   onToggle: (id: string) => void;
@@ -369,6 +399,9 @@ function Section({
   onRetry,
   loading,
   empty,
+  hiddenCount,
+  showHidden,
+  onToggleHidden,
   rows,
   expandedId,
   onToggle,
@@ -420,6 +453,21 @@ function Section({
         </div>
       ) : fetchError ? null : (
         <div className="error-section__empty">{empty}</div>
+      )}
+
+      {/* Hidden, never dropped: a known-harmless event that starts to matter
+          is one click away, each with the note saying what it is. */}
+      {!loading && hiddenCount > 0 && (
+        <div className="error-section__hidden">
+          <span className="error-section__hidden-text">
+            {showHidden
+              ? `Showing ${hiddenCount} known-harmless ${hiddenCount === 1 ? "event" : "events"} (boot and shutdown noise; each says why).`
+              : `${hiddenCount} known-harmless ${hiddenCount === 1 ? "event" : "events"} hidden (boot and shutdown noise).`}
+          </span>
+          <Button size="sm" variant="ghost" onClick={onToggleHidden}>
+            {showHidden ? "Hide" : "Show"}
+          </Button>
+        </div>
       )}
     </section>
   );

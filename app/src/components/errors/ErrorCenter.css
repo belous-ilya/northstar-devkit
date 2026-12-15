@@ -257,6 +257,22 @@
   line-height: 1.45;
 }
 
+/* The line under a section saying how many known-harmless entries are hidden, with its Show/Hide toggle. */
+.error-section__hidden {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.error-section__hidden-text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.45;
+}
+
 .error-section__skeletons {
   display: flex;
   flex-direction: column;
