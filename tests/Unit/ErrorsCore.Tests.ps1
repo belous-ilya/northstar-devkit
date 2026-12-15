@@ -166,6 +166,27 @@ Describe "Test-DevKitBenignSidecarLine" {
         Test-DevKitBenignSidecarLine -Message '[devkit-rpc] lane ''work'' died unexpectedly; exiting non-zero so the host respawns a healthy sidecar' | Should -BeFalse
     }
 
+    It "recognizes any line the sidecar marked info, from the main thread or a lane" {
+        Test-DevKitBenignSidecarLine -Message '[devkit-rpc] info: starting lane ''tool'' for its first request (tool.run)' | Should -BeTrue
+        Test-DevKitBenignSidecarLine -Message '[devkit-rpc][errors] info: ready after 210.4ms' | Should -BeTrue
+        # Not on the legacy list at all: the marker alone is enough.
+        Test-DevKitBenignSidecarLine -Message '[devkit-rpc] info: some lifecycle line added next year' | Should -BeTrue
+    }
+
+    It "does not take the marker from anywhere but right after the prefix" {
+        Test-DevKitBenignSidecarLine -Message '[devkit-rpc] lane ''work'' died unexpectedly; info: exiting' | Should -BeFalse
+        Test-DevKitBenignSidecarLine -Message 'info: [devkit-rpc] lane died' | Should -BeFalse
+        Test-DevKitBenignSidecarLine -Message '[devkit-rpc] INFO: lane died' | Should -BeFalse
+        Test-DevKitBenignSidecarLine -Message '[devkit-rpc] information: lane died' | Should -BeFalse
+    }
+
+    It "recognizes v4.10.0's unmarked lazy-lane line, so its log files stay quiet after an upgrade" {
+        Test-DevKitBenignSidecarLine -Message '[devkit-rpc] starting lane ''tool'' for its first request (tool.run)' | Should -BeTrue
+        Test-DevKitBenignSidecarLine -Message '[devkit-rpc] starting lane ''errors'' for its first request (errors.system)' | Should -BeTrue
+        # Its failure twin is still a fault.
+        Test-DevKitBenignSidecarLine -Message '[devkit-rpc] lane ''tool'' could not be started (boom); exiting non-zero so the host respawns a healthy sidecar' | Should -BeFalse
+    }
+
     It "is false for empty input" {
         Test-DevKitBenignSidecarLine -Message '' | Should -BeFalse
         Test-DevKitBenignSidecarLine -Message $null | Should -BeFalse
@@ -466,19 +487,21 @@ Describe "Get-DevKitKnownTransientEventNote" {
     }
 
     It "matches a three-part entry only with that exact subject" {
-        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 -Subject 'OpenSSH SSH Server' | Should -Match 'Win32-OpenSSH#2171'
+        Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -EventId 2042 -Subject '18' | Should -Not -BeNullOrEmpty
         # Hashtable keys compare case-insensitively, like the two-part keys.
-        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 -Subject 'openssh ssh server' | Should -Not -BeNullOrEmpty
+        Get-DevKitKnownTransientEventNote -Provider 'microsoft-windows-windows firewall with advanced security' -EventId 2042 -Subject '18' | Should -Not -BeNullOrEmpty
     }
 
     It "does not let a three-part entry match without its subject, or with another one" {
-        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 | Should -BeNullOrEmpty
-        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 -Subject 'Print Spooler' | Should -BeNullOrEmpty
-        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 -Subject 'OpenSSH SSH Server (test)' | Should -BeNullOrEmpty
-        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7000 -Subject 'OpenSSH SSH Server' | Should -BeNullOrEmpty
         # The firewall's 2042 is known noise only for setting 18.
         Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -EventId 2042 | Should -BeNullOrEmpty
         Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -EventId 2042 -Subject '7' | Should -BeNullOrEmpty
+        Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -EventId 2042 -Subject '180' | Should -BeNullOrEmpty
+    }
+
+    It "has no per-service entry for a service crash - shutdown-time ones are decided by time, not by name" {
+        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 -Subject 'OpenSSH SSH Server' | Should -BeNullOrEmpty
+        Get-DevKitKnownTransientEventNote -Provider 'Service Control Manager' -EventId 7031 | Should -BeNullOrEmpty
     }
 
     It "still matches a two-part entry when a subject is passed" {
@@ -553,17 +576,10 @@ Describe "ConvertTo-DevKitSystemErrorEntry known-transient classification" {
         $e.meta.Contains('knownTransient') | Should -BeFalse
     }
 
-    It "demotes the OpenSSH server's shutdown-time 7031, read from the first insertion string" {
+    It "keeps a service's 7031 an error when no shutdown windows are given" {
         # A real record's first five insertion strings (the sixth, binary, is
         # left out), with a 60-second recovery delay.
         $e = ConvertTo-DevKitSystemErrorEntry -EventRecord (New-TestEventRecord -Level 2 -Provider 'Service Control Manager' -Id 7031 -Message 'The OpenSSH SSH Server service terminated unexpectedly.  It has done this 1 time(s).  The following corrective action will be taken in 60000 milliseconds: Restart the service.' -Properties 'OpenSSH SSH Server', '1', '60000', '1', 'Restart the service')
-        $e.severity | Should -Be 'warning'
-        $e.meta.knownTransient | Should -BeTrue
-        $e.detail | Should -Match 'Win32-OpenSSH#2171'
-    }
-
-    It "keeps another service's 7031 an error" {
-        $e = ConvertTo-DevKitSystemErrorEntry -EventRecord (New-TestEventRecord -Level 2 -Provider 'Service Control Manager' -Id 7031 -Message 'The Print Spooler service terminated unexpectedly.' -Properties 'Print Spooler', '1', '60000', '1', 'Restart the service')
         $e.severity | Should -Be 'error'
         $e.meta.Contains('knownTransient') | Should -BeFalse
     }
@@ -588,6 +604,249 @@ Describe "ConvertTo-DevKitSystemErrorEntry known-transient classification" {
     It "still emits exactly the seven contract keys for a classified event" {
         $keys = @((ConvertTo-DevKitSystemErrorEntry -EventRecord (New-TestEventRecord -Provider 'Microsoft-Windows-HAL' -Id 21)).Keys)
         $keys.Count | Should -Be 7
+    }
+}
+
+Describe "shutdown-time events" {
+
+    BeforeAll {
+        # Local-time stamps, as Get-WinEvent's TimeCreated are. The shapes are
+        # the real ones from STRIX on 2026-12-15: a Start-menu restart at
+        # 16:21:00, sshd's 7031 at 16:21:12, the OS stopping at 16:21:24.
+        function Get-TestLocalTime {
+            param([int]$Hour, [int]$Minute, [int]$Second)
+            return [datetime]::new(2026, 12, 15, $Hour, $Minute, $Second, [DateTimeKind]::Local)
+        }
+
+        function Get-TestShutdownRequest {
+            param($Time, [string]$Action = 'restart')
+            return [PSCustomObject]@{
+                ProviderName = 'User32'
+                Id           = 1074
+                TimeCreated  = $Time
+                Properties   = @(
+                    'C:\Windows\SystemApps\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\StartMenuExperienceHost.exe (STRIX)',
+                    'STRIX', 'Other (Unplanned)', '0x0', $Action, '', 'STRIX\Northstar.Coding'
+                ) | ForEach-Object { [PSCustomObject]@{ Value = $_ } }
+            }
+        }
+
+        function Get-TestOsStop {
+            param($Time)
+            return [PSCustomObject]@{ ProviderName = 'Microsoft-Windows-Kernel-General'; Id = 13; TimeCreated = $Time; Properties = @() }
+        }
+
+        function Get-TestMarker {
+            param([string]$Provider, [int]$Id, $Time)
+            return [PSCustomObject]@{ ProviderName = $Provider; Id = $Id; TimeCreated = $Time; Properties = @() }
+        }
+
+        function Get-TestSshdCrash {
+            param($Time)
+            return New-TestEventRecord -Level 2 -Provider 'Service Control Manager' -Id 7031 -TimeCreated $Time `
+                -Message 'The OpenSSH SSH Server service terminated unexpectedly.  It has done this 1 time(s).  The following corrective action will be taken in 60000 milliseconds: Restart the service.' `
+                -Properties 'OpenSSH SSH Server', '1', '60000', '1', 'Restart the service'
+        }
+
+        $script:Windows = @(Get-DevKitShutdownWindows -Markers @(
+                (Get-TestShutdownRequest -Time (Get-TestLocalTime 16 21 0)),
+                (Get-TestOsStop -Time (Get-TestLocalTime 16 21 24))
+            ))
+    }
+
+    Context "Get-DevKitShutdownWindows" {
+
+        It "makes one window from a shutdown request to the OS stopping" {
+            $script:Windows.Count | Should -Be 1
+            $script:Windows[0].Start | Should -Be ((Get-TestLocalTime 16 21 0).ToUniversalTime())
+            $script:Windows[0].End | Should -Be ((Get-TestLocalTime 16 21 24).ToUniversalTime())
+        }
+
+        It "names what asked for it, without its path or computer name, and the action" {
+            $script:Windows[0].RequestedBy | Should -Be 'StartMenuExperienceHost.exe'
+            $script:Windows[0].Action | Should -Be 'restart'
+        }
+
+        It "closes each request at the first OS stop after it, not an earlier one" {
+            $w = @(Get-DevKitShutdownWindows -Markers @(
+                    (Get-TestOsStop -Time (Get-TestLocalTime 1 55 18)),
+                    (Get-TestShutdownRequest -Time (Get-TestLocalTime 14 57 4)),
+                    (Get-TestOsStop -Time (Get-TestLocalTime 14 58 22)),
+                    (Get-TestShutdownRequest -Time (Get-TestLocalTime 16 21 0) -Action 'power off'),
+                    (Get-TestOsStop -Time (Get-TestLocalTime 16 21 24))
+                ))
+            $w.Count | Should -Be 2
+            $w[0].End | Should -Be ((Get-TestLocalTime 14 58 22).ToUniversalTime())
+            $w[1].End | Should -Be ((Get-TestLocalTime 16 21 24).ToUniversalTime())
+            $w[1].Action | Should -Be 'power off'
+        }
+
+        It "caps a window whose shutdown never happened (cancelled with shutdown /a)" {
+            $w = @(Get-DevKitShutdownWindows -Markers @(Get-TestShutdownRequest -Time (Get-TestLocalTime 10 0 0)))
+            $w.Count | Should -Be 1
+            ($w[0].End - $w[0].Start).TotalMinutes | Should -Be 30
+        }
+
+        It "does not stretch a window to an OS stop past its cap" {
+            $w = @(Get-DevKitShutdownWindows -Markers @(
+                    (Get-TestShutdownRequest -Time (Get-TestLocalTime 10 0 0)),
+                    (Get-TestOsStop -Time (Get-TestLocalTime 13 0 0))
+                ))
+            ($w[0].End - $w[0].Start).TotalMinutes | Should -Be 30
+        }
+
+        It "ignores other providers' 1074/13, unreadable records, and no input" {
+            $w = @(Get-DevKitShutdownWindows -Markers @(
+                    [PSCustomObject]@{ ProviderName = 'Some-Other-Provider'; Id = 1074; TimeCreated = (Get-TestLocalTime 10 0 0); Properties = @() },
+                    [PSCustomObject]@{ Stamp = 'not an event record' },
+                    $null
+                ))
+            $w.Count | Should -Be 0
+            @(Get-DevKitShutdownWindows -Markers $null).Count | Should -Be 0
+        }
+
+        It "ends a shutdown that logs no OS stop at <Name>" -TestCases @(
+            @{ Name = 'Fast Startup''s hybrid shutdown (Kernel-Power 42)'; Provider = 'Microsoft-Windows-Kernel-Power'; Id = 42 }
+            @{ Name = 'the next boot (Kernel-General 12)'; Provider = 'Microsoft-Windows-Kernel-General'; Id = 12 }
+            @{ Name = 'the next boot (EventLog 6005)'; Provider = 'EventLog'; Id = 6005 }
+            @{ Name = 'a resume (Kernel-Power 107)'; Provider = 'Microsoft-Windows-Kernel-Power'; Id = 107 }
+        ) {
+            $w = @(Get-DevKitShutdownWindows -Markers @(
+                    (Get-TestShutdownRequest -Time (Get-TestLocalTime 9 0 0) -Action 'power off'),
+                    (Get-TestMarker -Provider $Provider -Id $Id -Time (Get-TestLocalTime 9 0 20))
+                ))
+            $w.Count | Should -Be 1
+            $w[0].End | Should -Be ((Get-TestLocalTime 9 0 20).ToUniversalTime())
+        }
+
+        It "does not end a window at another provider's 12/42/107/6005" {
+            $w = @(Get-DevKitShutdownWindows -Markers @(
+                    (Get-TestShutdownRequest -Time (Get-TestLocalTime 9 0 0)),
+                    (Get-TestMarker -Provider 'Some-Other-Provider' -Id 42 -Time (Get-TestLocalTime 9 0 5)),
+                    (Get-TestMarker -Provider 'Some-Other-Provider' -Id 6005 -Time (Get-TestLocalTime 9 0 6)),
+                    (Get-TestOsStop -Time (Get-TestLocalTime 9 0 20))
+                ))
+            $w[0].End | Should -Be ((Get-TestLocalTime 9 0 20).ToUniversalTime())
+        }
+    }
+
+    Context "Get-DevKitShutdownTimeNote" {
+
+        It "marks a listed event inside a window, naming the request" {
+            $note = Get-DevKitShutdownTimeNote -Provider 'Service Control Manager' -EventId 7031 -TimeCreated (Get-TestLocalTime 16 21 12) -Windows $script:Windows
+            $note | Should -Match 'shutting down'
+            $note | Should -Match 'asked to restart at 2026-12-15 16:21:00 by StartMenuExperienceHost\.exe'
+        }
+
+        It "marks every listed kind, with or without the Microsoft-Windows- prefix" {
+            foreach ($pair in @(
+                    @('Service Control Manager', 7031), @('Service Control Manager', 7034), @('Service Control Manager', 7000),
+                    @('Microsoft-Windows-DistributedCOM', 10010), @('DistributedCOM', 10005))) {
+                Get-DevKitShutdownTimeNote -Provider $pair[0] -EventId $pair[1] -TimeCreated (Get-TestLocalTime 16 21 12) -Windows $script:Windows |
+                    Should -Not -BeNullOrEmpty -Because "$($pair[0]) $($pair[1]) inside a shutdown is shutdown noise"
+            }
+        }
+
+        It "covers a few seconds before the request, where a sign-out shutdown logs explorer's DCOM 10010" {
+            Get-DevKitShutdownTimeNote -Provider 'Microsoft-Windows-DistributedCOM' -EventId 10010 -TimeCreated (Get-TestLocalTime 16 20 59) -Windows $script:Windows | Should -Not -BeNullOrEmpty
+        }
+
+        It "gives a service event no lead: a crash just before the request may be what caused the restart" {
+            # A service whose recovery action is "Restart the computer" logs its
+            # crash, then SCM asks for the restart: the crash comes first.
+            Get-DevKitShutdownTimeNote -Provider 'Service Control Manager' -EventId 7031 -TimeCreated (Get-TestLocalTime 16 20 55) -Windows $script:Windows | Should -BeNullOrEmpty
+            Get-DevKitShutdownTimeNote -Provider 'Service Control Manager' -EventId 7000 -TimeCreated (Get-TestLocalTime 16 20 59) -Windows $script:Windows | Should -BeNullOrEmpty
+        }
+
+        It "does not hide a failure at the next boot after a shutdown that logged no OS stop" {
+            $hybrid = @(Get-DevKitShutdownWindows -Markers @(
+                    (Get-TestShutdownRequest -Time (Get-TestLocalTime 9 0 0) -Action 'power off'),
+                    (Get-TestMarker -Provider 'Microsoft-Windows-Kernel-Power' -Id 42 -Time (Get-TestLocalTime 9 0 20)),
+                    (Get-TestMarker -Provider 'Microsoft-Windows-Kernel-Power' -Id 107 -Time (Get-TestLocalTime 9 10 0))
+                ))
+            Get-DevKitShutdownTimeNote -Provider 'Service Control Manager' -EventId 7000 -TimeCreated (Get-TestLocalTime 9 10 30) -Windows $hybrid | Should -BeNullOrEmpty
+        }
+
+        It "does not mark the same event outside every window - that is a real crash" {
+            Get-DevKitShutdownTimeNote -Provider 'Service Control Manager' -EventId 7031 -TimeCreated (Get-TestLocalTime 15 0 0) -Windows $script:Windows | Should -BeNullOrEmpty
+            Get-DevKitShutdownTimeNote -Provider 'Service Control Manager' -EventId 7031 -TimeCreated (Get-TestLocalTime 16 20 40) -Windows $script:Windows | Should -BeNullOrEmpty
+            Get-DevKitShutdownTimeNote -Provider 'Service Control Manager' -EventId 7031 -TimeCreated (Get-TestLocalTime 16 21 30) -Windows $script:Windows | Should -BeNullOrEmpty
+        }
+
+        It "does not mark an unlisted event even inside a window" {
+            Get-DevKitShutdownTimeNote -Provider 'Application Error' -EventId 1000 -TimeCreated (Get-TestLocalTime 16 21 12) -Windows $script:Windows | Should -BeNullOrEmpty
+            Get-DevKitShutdownTimeNote -Provider 'Service Control Manager' -EventId 7023 -TimeCreated (Get-TestLocalTime 16 21 12) -Windows $script:Windows | Should -BeNullOrEmpty
+            Get-DevKitShutdownTimeNote -Provider 'Volsnap' -EventId 25 -TimeCreated (Get-TestLocalTime 16 21 12) -Windows $script:Windows | Should -BeNullOrEmpty
+        }
+
+        It "marks nothing without windows or a time" {
+            Get-DevKitShutdownTimeNote -Provider 'Service Control Manager' -EventId 7031 -TimeCreated (Get-TestLocalTime 16 21 12) -Windows @() | Should -BeNullOrEmpty
+            Get-DevKitShutdownTimeNote -Provider 'Service Control Manager' -EventId 7031 -TimeCreated (Get-TestLocalTime 16 21 12) -Windows $null | Should -BeNullOrEmpty
+            Get-DevKitShutdownTimeNote -Provider 'Service Control Manager' -EventId 7031 -TimeCreated $null -Windows $script:Windows | Should -BeNullOrEmpty
+        }
+
+        It "accepts a DateTimeOffset as the event time" {
+            $offset = [DateTimeOffset]::new((Get-TestLocalTime 16 21 12))
+            Get-DevKitShutdownTimeNote -Provider 'Service Control Manager' -EventId 7031 -TimeCreated $offset -Windows $script:Windows | Should -Not -BeNullOrEmpty
+        }
+    }
+
+    Context "ConvertTo-DevKitSystemErrorEntry" {
+
+        It "demotes sshd's 7031 logged during a restart, and says why" {
+            $e = ConvertTo-DevKitSystemErrorEntry -EventRecord (Get-TestSshdCrash -Time (Get-TestLocalTime 16 21 12)) -ShutdownWindows $script:Windows
+            $e.severity | Should -Be 'warning'
+            $e.meta.knownTransient | Should -BeTrue
+            $e.detail | Should -Match 'demoted from error'
+            $e.detail | Should -Match 'shutting down'
+            $e.detail | Should -Match 'terminated unexpectedly'
+        }
+
+        It "keeps sshd's 7031 an error when it happened with no shutdown around it" {
+            $e = ConvertTo-DevKitSystemErrorEntry -EventRecord (Get-TestSshdCrash -Time (Get-TestLocalTime 15 0 0)) -ShutdownWindows $script:Windows
+            $e.severity | Should -Be 'error'
+            $e.meta.Contains('knownTransient') | Should -BeFalse
+        }
+
+        It "keeps an application crash during a shutdown an error" {
+            $e = ConvertTo-DevKitSystemErrorEntry -EventRecord (New-TestEventRecord -Level 2 -Provider 'Application Error' -Id 1000 -TimeCreated (Get-TestLocalTime 16 21 12)) -ShutdownWindows $script:Windows
+            $e.severity | Should -Be 'error'
+        }
+    }
+
+    Context "Get-DevKitSystemErrors" {
+
+        It "reads the shutdown markers and classifies by them, end to end" {
+            $script:Errors = @(
+                (Get-TestSshdCrash -Time (Get-TestLocalTime 16 21 12)),
+                (Get-TestSshdCrash -Time (Get-TestLocalTime 15 0 0))
+            )
+            $script:Markers = @(
+                (Get-TestShutdownRequest -Time (Get-TestLocalTime 16 21 0)),
+                (Get-TestOsStop -Time (Get-TestLocalTime 16 21 24))
+            )
+            Mock Get-WinEvent -ParameterFilter { @($FilterHashtable.Id) -contains 1074 } { $script:Markers }
+            Mock Get-WinEvent -ParameterFilter { $null -ne $FilterHashtable.Level } { $script:Errors }
+
+            $result = @(Get-DevKitSystemErrors -Hours 24 -Max 200)
+
+            $result.Count | Should -Be 2
+            # Newest first: the 16:21 one is the restart's.
+            $result[0].severity | Should -Be 'warning'
+            $result[1].severity | Should -Be 'error'
+            Should -Invoke Get-WinEvent -ParameterFilter { @($FilterHashtable.Id) -contains 1074 } -Times 1 -Exactly
+        }
+
+        It "keeps every event's own severity when the markers cannot be read" {
+            $script:Errors = @(Get-TestSshdCrash -Time (Get-TestLocalTime 16 21 12))
+            Mock Get-WinEvent -ParameterFilter { @($FilterHashtable.Id) -contains 1074 } { throw 'access denied' }
+            Mock Get-WinEvent -ParameterFilter { $null -ne $FilterHashtable.Level } { $script:Errors }
+
+            $result = @(Get-DevKitSystemErrors -Hours 24 -Max 200)
+
+            $result.Count | Should -Be 1
+            $result[0].severity | Should -Be 'error'
+        }
     }
 }
 

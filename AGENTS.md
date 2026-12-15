@@ -121,7 +121,8 @@ DevKit/
 │   ├── DevKit-Errors.ps1           # The Error Center's collectors
 │   │                              # (errors.system / errors.app /
 │   │                              # errors.clearAppLogs) + the known-transient
-│   │                              # Windows event classification table
+│   │                              # Windows event classification table and
+│   │                              # the shutdown-time (by time) classification
 │   ├── DevKit.Core.psm1            # Dot-sources tools/lib/* + the core files
 │   │                              # below into one flat module
 │   ├── DevKit-WidgetCore.ps1       # Pure logic, moved here from gui/: metrics,
@@ -555,6 +556,16 @@ sidecar - if a lane runspace faults natively; and the console
 input/output encodings are forced to UTF-8 (no BOM) at boot, so
 non-ASCII tool output (e.g. from the powershell.exe 5.1 fallback's OEM
 codepage) can't corrupt NDJSON framing.
+
+**Diagnostics on stderr declare their level.** The Rust host logs every
+sidecar stderr line at WARN, and the Error Center reads that log. So
+`Write-DevKitRpcDiag` takes `-Level Info|Warn`: Info lines are written as
+`[devkit-rpc] info: ...` (a lane writes `[devkit-rpc][<lane>] info: ...`
+itself) and the Error Center never shows them; Warn lines are shown.
+`tests/Unit/SidecarDiagLevels.Tests.ps1` fails when a call has no
+`-Level`, and `SidecarLanes.Tests.ps1` fails when a healthy session writes
+anything the Error Center would show. (v4.10.0 shipped an unmarked
+"starting lane ..." line that showed as a DevKit warning in every session.)
 
 If this ever proves fragile in practice, the file's own header comment
 documents the fallback: split the lanes into separate `pwsh`
