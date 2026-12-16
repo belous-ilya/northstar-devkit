@@ -514,6 +514,28 @@ Describe "Get-DevKitKnownTransientEventNote" {
     It "still matches a two-part entry when a subject is passed" {
         Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Perflib' -EventId 1023 -Subject 'sysmain' | Should -Match 'lodctr /R'
     }
+
+    It "recognizes a USB printer's scanner-link 3502 by the start of its device id, whatever the device" {
+        # The GUID is a device container id, different for every printer on
+        # every PC, so only the "EsclUsb#" kind prefix can be keyed.
+        foreach ($subject in 'EsclUsb#{60305579-8bf5-5753-a553-0accb134d4ab}', 'EsclUsb#{b60799f0-ca18-5cf0-b7a6-e10438a1ebb1}', 'esclusb#{00000000-0000-0000-0000-000000000000}') {
+            Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-DeviceAssociationService' -EventId 3502 -Subject $subject | Should -Match 'USB printer' -Because $subject
+        }
+        Get-DevKitKnownTransientEventNote -Provider 'DeviceAssociationService' -EventId 3502 -Subject 'EsclUsb#{60305579-8bf5-5753-a553-0accb134d4ab}' | Should -Not -BeNullOrEmpty
+    }
+
+    It "keeps every other 3502 an error - the prefix counts only at the start, for that provider and id" {
+        $provider = 'Microsoft-Windows-DeviceAssociationService'
+        Get-DevKitKnownTransientEventNote -Provider $provider -EventId 3502 | Should -BeNullOrEmpty
+        # Another kind of device.
+        Get-DevKitKnownTransientEventNote -Provider $provider -EventId 3502 -Subject 'Bluetooth#Bluetooth00:11:22:33:44:55-66:77:88:99:aa:bb' | Should -BeNullOrEmpty
+        Get-DevKitKnownTransientEventNote -Provider $provider -EventId 3502 -Subject 'Escl#{60305579-8bf5-5753-a553-0accb134d4ab}' | Should -BeNullOrEmpty
+        # The prefix anywhere but the start does not count.
+        Get-DevKitKnownTransientEventNote -Provider $provider -EventId 3502 -Subject 'Wsd#EsclUsb#{60305579-8bf5-5753-a553-0accb134d4ab}' | Should -BeNullOrEmpty
+        # Same subject, another id or another provider.
+        Get-DevKitKnownTransientEventNote -Provider $provider -EventId 3503 -Subject 'EsclUsb#{60305579-8bf5-5753-a553-0accb134d4ab}' | Should -BeNullOrEmpty
+        Get-DevKitKnownTransientEventNote -Provider 'SomeOtherProvider' -EventId 3502 -Subject 'EsclUsb#{60305579-8bf5-5753-a553-0accb134d4ab}' | Should -BeNullOrEmpty
+    }
 }
 
 Describe "Test-DevKitWinEventNoMatch" {
@@ -575,6 +597,22 @@ Describe "ConvertTo-DevKitSystemErrorEntry known-transient classification" {
         $e.meta.knownTransient | Should -BeTrue
         $e.title | Should -Be 'Config Read Failed'
         $e.detail | Should -Match 'Config:\s+18'
+    }
+
+    It "demotes the print spooler's boot-time 3502 for an unplugged USB printer, as Get-WinEvent reports it" {
+        # Message and insertion strings as a real System-log record has them:
+        # device id, calling process, its pid, a flag, then HRESULT 0x80640011.
+        $e = ConvertTo-DevKitSystemErrorEntry -EventRecord (New-TestEventRecord -Level 2 -Provider 'Microsoft-Windows-DeviceAssociationService' -Id 3502 -Message 'Device Disassociation (Unpairing) Failed.' -Properties 'EsclUsb#{60305579-8bf5-5753-a553-0accb134d4ab}', 'C:\Windows\System32\spoolsv.exe', '5404', '0', '2154037265')
+        $e.severity | Should -Be 'warning'
+        $e.meta.knownTransient | Should -BeTrue
+        $e.title | Should -Be 'Device Disassociation (Unpairing) Failed.'
+        $e.detail | Should -Match 'USB printer'
+    }
+
+    It "keeps a 3502 about another kind of device an error" {
+        $e = ConvertTo-DevKitSystemErrorEntry -EventRecord (New-TestEventRecord -Level 2 -Provider 'Microsoft-Windows-DeviceAssociationService' -Id 3502 -Message 'Device Disassociation (Unpairing) Failed.' -Properties 'Bluetooth#Bluetooth00:11:22:33:44:55-66:77:88:99:aa:bb', 'C:\Windows\System32\svchost.exe', '1234', '0', '2154037265')
+        $e.severity | Should -Be 'error'
+        $e.meta.Contains('knownTransient') | Should -BeFalse
     }
 
     It "keeps a firewall Config Read Failed about another setting an error" {
