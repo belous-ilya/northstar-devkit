@@ -205,7 +205,9 @@ function Get-DevKitEventSeverity {
 # Error Center indistinguishable from a fault that actually needs action.
 # This table classifies CONFIRMED transient/self-healing (provider, event
 # id) pairs - exact matches only, never substrings or heuristics, the same
-# philosophy as the benign-sidecar allowlist below. A classified event is
+# philosophy as the benign-sidecar allowlist below. The one exception, the
+# subject-prefix table after it, is still exact on provider and id and
+# matches only the fixed start of a structured device id. A classified event is
 # DEMOTED to warning and annotated with what it is and what to do, never
 # dropped: recurrence is itself the actionable signal (e.g. Perflib 1023
 # firing OUTSIDE a servicing window means the counter database genuinely
@@ -265,22 +267,52 @@ $script:DevKitKnownTransientEvents = @{
     'TPM-WMI|1801'           = 'Windows has newer Secure Boot certificates ready that are not written to the firmware yet. Microsoft rolls them out in stages and holds a device until its hardware group is cleared, so this repeats at each boot and every 12 hours until then, and there is nothing to do. To see where it stands, look under HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\Servicing: UEFICA2023Error should be 0, and UEFICA2023Status reads Updated once it is done. A real failure is logged as TPM-WMI 1795, 1796 or 1802, which stay errors.'
 }
 
+# Some events name a device by an id of the form "<kind>#{<GUID>}": the
+# part before '#' says what kind of connection it is, the GUID which device,
+# and the GUID differs on every PC and for every device. A three-part key
+# could only ever match one machine's one device, so these entries match the
+# subject's fixed start instead. Provider and id are still exact, and the
+# prefix is compared from the subject's first character, never searched
+# for inside it. An exact three-part entry wins over these; these win over
+# a two-part one.
+$script:DevKitKnownTransientSubjectPrefixEvents = @(
+    # "Device Disassociation (Unpairing) Failed" for EsclUsb#{<container>},
+    # error 0x80640011, logged by the print spooler (spoolsv.exe) shortly
+    # after each boot: it tries to release the eSCL-over-USB scanner link of
+    # a USB printer-scanner that has been connected to this PC, and fails
+    # while the printer is unplugged. Confirmed 2026-12-15 on a PC with an
+    # EPSON L3310: one at every boot since the printer was first plugged in
+    # (11 of 11 boots, none before), and the printer reconnected normally
+    # afterwards. No Microsoft fix; removing the printer from Windows lasts
+    # only until its next plug-in. A 3502 about any other kind of device
+    # (Bluetooth, network) is not matched and stays an error.
+    @{
+        Event         = 'DeviceAssociationService|3502'
+        SubjectPrefix = 'EsclUsb#'
+        Note          = 'Windows could not release the scanner link of a USB printer that is not plugged in. At every startup the print spooler tries this for each USB printer with a built-in scanner that has been connected to this PC, and it fails while the printer is unplugged. Nothing is lost: the printer connects normally the next time you plug it in, and there is nothing to fix. Removing the printer from Windows only stops this until its next plug-in. A 3502 about any other kind of device, such as Bluetooth or a network device, stays an error.'
+    }
+)
+
 function Get-DevKitKnownTransientEventNote {
     <#
     .SYNOPSIS
         The "what this is / what to do" annotation for a CONFIRMED
         transient Windows event, or $null when neither its (provider, id,
-        subject) nor its (provider, id) is in the known-transient table.
+        subject), its (provider, id, subject prefix) nor its (provider, id)
+        is in the known-transient tables.
     .DESCRIPTION
         Exact match only - no heuristics. Provider names are compared
         case-insensitively (PowerShell hashtable keys already are) and with
         any "Microsoft-Windows-" prefix stripped, so the long provider name
         Get-WinEvent returns ("Microsoft-Windows-Perflib") and the short
-        source name Event Viewer shows ("Perflib") hit the same entry.
+        source name Event Viewer shows ("Perflib") hit the same entry. A
+        subject prefix is compared from the subject's first character,
+        ignoring case.
     .PARAMETER Subject
         The event's first insertion string (for Service Control Manager
         events, the service's display name). A three-part entry for it wins
-        over a two-part one; without it only two-part entries can match.
+        over a subject-prefix entry, which wins over a two-part one; without
+        it only two-part entries can match.
     #>
     param(
         [AllowNull()][AllowEmptyString()][string]$Provider,
@@ -294,9 +326,16 @@ function Get-DevKitKnownTransientEventNote {
     $normalized = $Provider.Trim() -replace '^Microsoft-Windows-', ''
     $key = "$normalized|$EventId"
     if (-not [string]::IsNullOrWhiteSpace($Subject)) {
-        $subjectKey = "$key|$($Subject.Trim())"
+        $trimmedSubject = $Subject.Trim()
+        $subjectKey = "$key|$trimmedSubject"
         if ($script:DevKitKnownTransientEvents.Contains($subjectKey)) {
             return $script:DevKitKnownTransientEvents[$subjectKey]
+        }
+        foreach ($entry in $script:DevKitKnownTransientSubjectPrefixEvents) {
+            if ($entry.Event -eq $key -and
+                $trimmedSubject.StartsWith($entry.SubjectPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                return $entry.Note
+            }
         }
     }
     if ($script:DevKitKnownTransientEvents.Contains($key)) {
