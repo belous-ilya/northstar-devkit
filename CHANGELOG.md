@@ -2,6 +2,19 @@
 
 All notable changes to Northstar DevKit are documented here.
 
+## [4.11.2] - 2026-12-15
+
+### Fixed
+
+- **A USB printer's "Device Disassociation (Unpairing) Failed" at startup
+  (DeviceAssociationService 3502) is marked harmless.** At every boot the
+  print spooler tries to release the scanner link of each USB printer with
+  a built-in scanner that has been connected to the PC. While the printer
+  is unplugged that fails, and Windows logs a red error at every startup.
+  The printer is unaffected and connects normally when plugged in again.
+  Only the USB printer case is matched; a 3502 about any other kind of
+  device, such as Bluetooth, stays an error.
+
 ## [4.11.1] - 2026-12-15
 
 ### Fixed
