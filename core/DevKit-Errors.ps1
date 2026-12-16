@@ -253,6 +253,16 @@ $script:DevKitKnownTransientEvents = @{
     # Keyed on the setting number (the first insertion string), so a 2042
     # about any other setting stays an error.
     'Windows Firewall With Advanced Security|2042|18' = 'The Windows Firewall service could not read one of its settings (setting 18) while starting. With "Access is denied", twice at each boot, this is stock Windows 11 behaviour: the firewall still starts and enforces its rules, and there is nothing to fix. Only act if the error is not "Access is denied", or it appears outside a boot: run "Get-NetFirewallProfile" and confirm every profile shows Enabled True.'
+    # "Updated Secure Boot certificates are available on this device but
+    # have not yet been applied to the firmware." Logged by the
+    # Secure-Boot-Update task, which runs at every boot and every 12 hours,
+    # while Microsoft's staged rollout of the 2023 Secure Boot CAs holds the
+    # device back (KB 5084464: "Under Observation - More Data Needed" is not
+    # blocked, only deferred). Confirmed 2026-12-15 on a PC whose firmware
+    # already held the 2023 CAs, with UEFICA2023Status InProgress and
+    # UEFICA2023Error 0. A real failure logs 1795, 1796 or 1802 instead,
+    # and those are not in this table.
+    'TPM-WMI|1801'           = 'Windows has newer Secure Boot certificates ready that are not written to the firmware yet. Microsoft rolls them out in stages and holds a device until its hardware group is cleared, so this repeats at each boot and every 12 hours until then, and there is nothing to do. To see where it stands, look under HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\Servicing: UEFICA2023Error should be 0, and UEFICA2023Status reads Updated once it is done. A real failure is logged as TPM-WMI 1795, 1796 or 1802, which stay errors.'
 }
 
 function Get-DevKitKnownTransientEventNote {

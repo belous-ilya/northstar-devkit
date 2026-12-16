@@ -471,6 +471,13 @@ Describe "Get-DevKitKnownTransientEventNote" {
         Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-BitLocker-Driver' -EventId 24641 | Should -Match 'Get-BitLockerVolume'
         Get-DevKitKnownTransientEventNote -Provider 'Application Hang' -EventId 1002 | Should -Match 'self-resolved'
         Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-Windows Firewall With Advanced Security' -EventId 2042 -Subject '18' | Should -Match 'Get-NetFirewallProfile'
+        Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-TPM-WMI' -EventId 1801 | Should -Match 'UEFICA2023Status'
+    }
+
+    It "keeps the Secure Boot update's real failures errors - only the 'not applied yet' notice is known" {
+        foreach ($id in 1795, 1796, 1802) {
+            Get-DevKitKnownTransientEventNote -Provider 'Microsoft-Windows-TPM-WMI' -EventId $id | Should -BeNullOrEmpty -Because "TPM-WMI $id is a failed or blocked update"
+        }
     }
 
     It "matches the short source name too (the Microsoft-Windows- prefix is normalized away)" {

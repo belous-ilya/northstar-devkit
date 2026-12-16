@@ -2,6 +2,17 @@
 
 All notable changes to Northstar DevKit are documented here.
 
+## [4.11.1] - 2026-12-15
+
+### Fixed
+
+- **Secure Boot's "certificates are available but not yet applied"
+  notice (TPM-WMI 1801) is marked harmless.** Windows logs it at every boot
+  and every 12 hours while Microsoft's staged rollout of the 2023 Secure
+  Boot certificates holds a PC back, and there is nothing to do. Its note
+  says where to check progress. The update's real failures (1795, 1796,
+  1802) stay errors.
+
 ## [4.11.0] - 2026-12-15
 
 The Error Center stops raising false alarms at every boot. It also ships
